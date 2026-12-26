@@ -1,0 +1,26 @@
+name: Cancel CI of a closed pull request
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  cancel:
+    runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-linux', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    strategy:
+      matrix:
+        workflow: ["CI", "CI (Windows)", "CI (macOS)"]
+    concurrency:
+      group: ${{ matrix.workflow }}-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Use a job-scoped home on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/dolt-root"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+          echo "DOLT_ROOT_PATH=$RUNNER_TEMP/dolt-root" >> "$GITHUB_ENV"
+      - run: echo "Ended the running ${{ matrix.workflow }} run of this pull request, if there was one."

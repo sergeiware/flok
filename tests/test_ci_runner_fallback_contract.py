@@ -43,6 +43,7 @@ WORKFLOW_OS_KEYS = {
     "ci.yml": "linux",
     "ci-windows.yml": "windows",
     "ci-macos.yml": "macos",
+    "ci-cancel-closed.yml": "linux",
     "publish.yml": "release",
     "wiki.yml": "release",
 }
@@ -64,7 +65,14 @@ EXPECTED_JOBS = {
         "test-windows-shard": "windows-latest",
         "test-windows": "ubuntu-latest",
     },
-    "ci-macos.yml": {"plan": "ubuntu-latest", "test-macos-shard": "macos-latest", "test-macos": "ubuntu-latest"},
+    "ci-macos.yml": {
+        "plan": "ubuntu-latest",
+        "test-macos-shard": "macos-latest",
+        "unacquired-shards": "ubuntu-latest",
+        "test-macos-second-round": "macos-latest",
+        "test-macos": "ubuntu-latest",
+    },
+    "ci-cancel-closed.yml": {"cancel": "ubuntu-latest"},
     "publish.yml": {"build": "ubuntu-latest", "publish": "ubuntu-latest", "release": "ubuntu-latest"},
     "wiki.yml": {"build": "ubuntu-latest", "publish": "ubuntu-latest"},
 }
@@ -553,6 +561,8 @@ def test_given_a_ci_workflow_when_read_then_it_triggers_on_its_declared_events(w
     assert data["permissions"] == {"contents": "read"}
 
 
+SECOND_ROUND = {"ci-macos.yml": ["unacquired-shards", "test-macos-second-round"]}
+
 SUMMARIES = [
     ("ci.yml", "test", "test-linux-shard", "linux", 2),
     ("ci-windows.yml", "test-windows", "test-windows-shard", "windows", 20),
@@ -573,11 +583,11 @@ def test_given_a_summary_job_when_read_then_it_runs_always_and_passes_only_when_
     assert layout["max_shards"] == count
     assert jobs[shards]["needs"] == "plan"
     assert jobs[summary].get("if") == "always()"
-    assert jobs[summary]["needs"] == ["plan", shards]
+    assert jobs[summary]["needs"] == ["plan", shards, *SECOND_ROUND.get(workflow, [])]
     assert len(verdicts) == 1
     assert '-p "${{ needs.plan.result }}"' in verdicts[0]
     assert '-n "${{ needs.plan.outputs.shard_count }}"' in verdicts[0]
-    assert f'-s "${{{{ needs.{shards}.result }}}}"' in verdicts[0]
+    assert re.search(rf'-s "\$\{{\{{ (.*\|\| )?needs\.{shards}\.result \}}\}}"', verdicts[0])
     assert f"-o {os_key}" in verdicts[0]
 
 
@@ -751,7 +761,11 @@ def _pytest_steps() -> list[tuple[str, str]]:
 
 
 def test_given_the_linux_and_macos_test_jobs_when_read_then_each_has_a_pytest_step() -> None:
-    assert {name for name, _ in _pytest_steps()} == {"ci.yml:test-linux-shard", "ci-macos.yml:test-macos-shard"}
+    assert {name for name, _ in _pytest_steps()} == {
+        "ci.yml:test-linux-shard",
+        "ci-macos.yml:test-macos-shard",
+        "ci-macos.yml:test-macos-second-round",
+    }
 
 
 def _write_stub(directory: Path, name: str, body: str) -> None:

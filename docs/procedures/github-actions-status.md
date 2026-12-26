@@ -312,6 +312,21 @@ Each CI workflow has a `concurrency` group per pull request with `cancel-in-prog
 the same workflow. A push to `main`, a scheduled run or a manual dispatch gets a group of its own, keyed by its run
 id, so it never cancels or waits on another run.
 
+`ci-cancel-closed.yml` does the same when a pull request closes: its jobs join the groups of the
+three CI workflows, so the running CI of a closed pull request ends. Merge queue candidates are pull
+requests too. Before this, a dropped candidate kept its macOS runners while live ones waited.
+
+### A second round for shards without a runner
+
+GitHub cancels a hosted job that waited too long for a runner, with the message "The job was not
+acquired by Runner of type hosted even after multiple attempts". No test ran, but `test-macos` then
+failed and the merge queue dropped the pull request at once, so a restart from outside came too late.
+
+When a macOS shard did not pass, the job `unacquired-shards` reads this run's shards
+(`scripts/unacquired_shards.py`). If every shard that did not pass was cancelled with that message,
+`test-macos-second-round` runs exactly those shards once more, and `test-macos` judges the second
+round. If any shard failed for another reason, there is no second round and the check fails as before.
+
 ## macOS runs once on the merge path
 
 Since 2026-12-08 `ci-macos.yml` has no `push` trigger. A change reaches `main` only through the

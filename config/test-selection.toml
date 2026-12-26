@@ -125,7 +125,7 @@ reason = "pytest options, dependencies and the package build are read from it"
 
 [[full_triggers]]
 name = "ci-workflows"
-paths = [".github/workflows/ci.yml", ".github/workflows/ci-macos.yml", ".github/workflows/ci-windows.yml"]
+paths = [".github/workflows/ci.yml", ".github/workflows/ci-macos.yml", ".github/workflows/ci-windows.yml", ".github/workflows/ci-cancel-closed.yml", "scripts/unacquired_shards.py"]
 tests = ["tests/test_ci_*.py", "tests/test_mergify_queue_contract.py"]
 reason = "the CI workflow contract tests read the workflows, and the pull request's own CI run exercises the edited workflow"
 
