@@ -13,6 +13,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from itertools import pairwise
@@ -39,6 +40,13 @@ class _Handoff(Exception):
 
 
 @pytest.fixture
+def short_dir():
+    """A private directory whose socket paths fit the Unix length limit under any temp root."""
+    with tempfile.TemporaryDirectory(prefix="cxr-", dir="/tmp" if os.name == "posix" else None) as path:
+        yield Path(path)
+
+
+@pytest.fixture
 def launched(monkeypatch, tmp_path):
     """Run the trampoline ``launch`` operation and return (exec command, server config seen)."""
     seen: dict[str, object] = {}
@@ -46,7 +54,7 @@ def launched(monkeypatch, tmp_path):
         monkeypatch.setenv(name, "restored-after-test")
 
     def run(*, attach: list[str] | None, thread: str, extra: list[str] = (), sandbox: bool = False):
-        def fake_attach(slot, config, server_config=()):
+        def fake_attach(slot, config, server_config=(), *, headless=False):
             seen["server_config"] = list(server_config)
             return attach
 
@@ -118,7 +126,7 @@ def test_given_publisher_attach_when_launching_a_fresh_thread_then_no_resume_and
     ids=["unrestricted", "sandboxed-with-scoped-root", "explicit-read-only"],
 )
 def test_given_fresh_remote_thread_when_launched_then_first_turn_uses_selected_policy(
-    launched, tmp_path, monkeypatch, sandbox, extra, expected
+    launched, tmp_path, short_dir, monkeypatch, sandbox, extra, expected
 ):
     """Exercise the real TUI-to-server boundary, not just the assembled argument list."""
     shared_root = tmp_path / "shared-state"
@@ -147,9 +155,7 @@ def test_given_fresh_remote_thread_when_launched_then_first_turn_uses_selected_p
         encoding="utf-8",
     )
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "CODEX_HOME": str(home), "TERM": "xterm"}
-    sock_dir = tmp_path / "gw"
-    sock_dir.mkdir(mode=0o700)
-    socket = sock_dir / "server.sock"
+    socket = short_dir / "server.sock"
     command[command.index("hooks=1")] = 'web_search="disabled"'
     command[command.index(REMOTE[1])] = f"unix://{socket}"
     trampoline = (
@@ -250,10 +256,10 @@ def test_given_fresh_remote_thread_when_launched_then_first_turn_uses_selected_p
     ],
 )
 def test_given_resumed_thread_when_launched_then_turn_uses_selected_policy(
-    launched, tmp_path, attached, sandbox, extra, expected
+    launched, tmp_path, short_dir, attached, sandbox, extra, expected
 ):
     """A previously unrestricted thread must obey a later launch's selected policy."""
-    home, workspace, socket = tmp_path / "home", tmp_path / "workspace", tmp_path / "server.sock"
+    home, workspace, socket = tmp_path / "home", tmp_path / "workspace", short_dir / "server.sock"
     home.mkdir()
     workspace.mkdir()
     (home / "config.toml").write_text(
@@ -352,9 +358,7 @@ def test_given_resumed_thread_when_launched_then_turn_uses_selected_policy(
         )
         command[command.index("hooks=1")] = 'web_search="disabled"'
         if attached:
-            gw_dir = tmp_path / "gw"
-            gw_dir.mkdir(mode=0o700, exist_ok=True)
-            gw_socket = gw_dir / "gateway.sock"
+            gw_socket = short_dir / "gateway.sock"
             command[command.index(REMOTE[1])] = f"unix://{gw_socket}"
             trampoline = (
                 "import json, os, subprocess, sys, time; "

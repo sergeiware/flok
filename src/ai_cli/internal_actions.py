@@ -32,6 +32,9 @@ INTERNAL_ACTIONS: dict[str, InternalAction] = {
     ),
     "bind-codex-pane": InternalAction("<pane> <ai_name>", "Record the tmux pane a Codex session runs in"),
     "cleanup-session-files": InternalAction("<ai_name>", "Remove the icon and badge files a session left behind"),
+    "codex-headless-check": InternalAction(
+        "[codex_args...]", "Exit 0 when a detached Codex session can run without its terminal UI, else say why not"
+    ),
     "codex-hook-contract": InternalAction("", "Print the Codex hook contract this build expects, as JSON"),
     "codex-publisher": InternalAction(
         "monitor <tmux_session> <wrapper_pid> <launch_id>",

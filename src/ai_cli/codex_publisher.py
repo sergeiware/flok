@@ -423,12 +423,17 @@ def attach(
     ai_name: str,
     hook_config: str,
     server_config: Sequence[str] = (),
+    *,
+    headless: bool = False,
 ) -> list[str] | None:
     """The TUI's attach arguments once the publisher accepts this launch, else ``None``.
 
     ``launch`` is the session script's ``<wrapper pid>:<launch id>``. Run by the trampoline
     before it execs the TUI: begin, then the engine as this process's own child, then
     running. Every refusal or failure returns ``None``, and the TUI launches as before.
+
+    A ``headless`` launch has its thread in the shared daemon, so its engine is the
+    :mod:`ai_cli.codex_thread_view` that shows only that thread.
     """
     if sys.platform == "win32":
         return None
@@ -471,8 +476,10 @@ def attach(
     from .launch_logging import LAUNCH_LOG_ENV
     from .launch_permissions import codex_policy_gateway_enabled
 
-    use_gateway = codex_policy_gateway_enabled()
-    if use_gateway:
+    use_gateway = not headless and codex_policy_gateway_enabled()
+    if headless:
+        engine_cmd = [sys.executable, "-m", "ai_cli.codex_thread_view", socket_path]
+    elif use_gateway:
         owner = _process_identity(os.getpid())
         engine_cmd = gateway_command(
             socket_path,

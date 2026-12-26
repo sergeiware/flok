@@ -447,6 +447,14 @@ _CODEX_PUBLISHER_START = '        # The optional notification publisher (docs/de
 _CODEX_PUBLISHER_END = '        unset AI_CLI_CODEX_PUBLISHER\n        # The monitor calls finish on TERM, bounded by the publisher timeout, then stops the engine.\n        kill -TERM "$_cx_monitor_pid" 2>/dev/null || true\n        while kill -0 "$_cx_monitor_pid" 2>/dev/null; do wait "$_cx_monitor_pid" 2>/dev/null; done\n'
 
 
+CODEX_HEADLESS_CHECK = "ai internal codex-headless-check"
+_CODEX_HEADLESS_CHECK = """        # A detached session runs in the shared Codex daemon when it can
+        # (docs/designs/codex-headless-sessions.md); that driver names the thread and records the pane itself.
+        local _cx_headless=()
+        if ai internal codex-headless-check@ARGS@; then _cx_headless=(--headless); fi
+"""
+
+
 def _codex_publisher_configured() -> bool:
     """Whether ``[codex.publisher] command`` is set now, read by the loader the monitor uses.
 
@@ -483,6 +491,7 @@ def get_engine_script(
     agy_confined: bool = False,
     claude_args: list[str] | None = None,
     codex_args: list[str] | None = None,
+    codex_headless: bool = False,
     resume: bool = False,
     pi_provider: str = "openai-codex",
     pi_model: str | None = None,
@@ -612,6 +621,12 @@ def get_engine_script(
     codex_extra_tokens = (
         (" -- " + " ".join(shlex.quote(arg) for arg in resolved_codex_args)) if resolved_codex_args else ""
     )
+    codex_headless = codex_headless and engine == "cx"
+    codex_headless_check = (
+        _CODEX_HEADLESS_CHECK.replace("@ARGS@", codex_extra_tokens.removeprefix(" --")) if codex_headless else ""
+    )
+    codex_attended = "(( ${#_cx_headless[@]} == 0 )) && " if codex_headless else ""
+    codex_headless_token = ' "${_cx_headless[@]}"' if codex_headless else ""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", project_prefix):
         raise ValueError("project_prefix has an invalid format")
     shell = {
@@ -728,6 +743,8 @@ def get_engine_script(
         _meta_dict["claude_args"] = resolved_claude_args
     if engine == "cx" and resolved_codex_args:
         _meta_dict["codex_args"] = resolved_codex_args
+    if engine == "cx" and codex_headless:
+        _meta_dict["codex_headless"] = True
     if engine == "p":
         if pi_model:
             _meta_dict["pi_model"] = pi_model
@@ -2485,18 +2502,18 @@ with open(path, 'w') as f:
             fi
           fi
         fi
-        # Record this pane for the thread, so a tool inside Codex finds its own pane even
+{codex_headless_check}        # Record this pane for the thread, so a tool inside Codex finds its own pane even
         # when the app-server it runs under inherited a pane that has since closed.
-        (ai internal bind-codex-pane "${{TMUX_PANE:-}}" "$ai_name" >/dev/null 2>&1 || true) &
+        {codex_attended}(ai internal bind-codex-pane "${{TMUX_PANE:-}}" "$ai_name" >/dev/null 2>&1 || true) &
         if [[ $# -gt 0 ]]; then printf '%s' "$1" > "$prompt_file.codex"; fi
-        if [[ -z "$(ai internal resolve-codex-session "$ai_name" 2>/dev/null)" ]]; then
+        if {codex_attended}[[ -z "$(ai internal resolve-codex-session "$ai_name" 2>/dev/null)" ]]; then
           local _cx_namer=(ai internal name-codex-session "$tmux_session" "$ai_name")
           if [[ $# -gt 0 ]]; then _cx_namer+=(--prompt-file "$prompt_file.codex"); fi
           ({LAUNCH_LOG_ENV}="$_ai_launch_log" "${{_cx_namer[@]}}" >/dev/null 2>&1 || true) &
         elif [[ $# -gt 0 ]]; then
           export AI_CLI_CODEX_PROMPT_FILE="$prompt_file.codex"
         fi
-{_codex_publisher_start}        run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}{" --sandbox" if sandbox else ""}{codex_extra_tokens}
+{_codex_publisher_start}        run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}{" --sandbox" if sandbox else ""}{codex_headless_token}{codex_extra_tokens}
 {_codex_publisher_end}        if [[ -n "${{AI_CLI_CODEX_PROMPT_FILE:-}}" ]]; then rm -f "$AI_CLI_CODEX_PROMPT_FILE"; unset AI_CLI_CODEX_PROMPT_FILE; fi
         if [[ "${{agent_exit_code:-0}}" == 76 ]]; then exit 76; fi
       }}

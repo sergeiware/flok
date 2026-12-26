@@ -1057,6 +1057,17 @@ def cmd_p(ctx, **options):
     ),
 )
 @_session_cli._session_options
+@click.option(
+    "-y",
+    "--tui",
+    "codex_tui_reason",
+    default="",
+    metavar="REASON",
+    help=(
+        "With --detached: keep Codex's terminal UI, so other clients of the account cannot prompt the session; "
+        "REASON says why and is recorded in the launch log"
+    ),
+)
 def cmd_cx(ctx, **options):
     # Pure delegation: every option is forwarded by name. Spelling the
     # parameter list out four times meant a new option had to be threaded

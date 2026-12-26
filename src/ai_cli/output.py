@@ -151,6 +151,7 @@ class Untagged(StrEnum):
     TERMINAL_CONTROL = "a terminal escape sequence, not a line"
     TABLE = "an aligned table a person reads; a tag on each row would break its columns"
     CAPABILITY = "a capability token a deployment's probe matches as a whole line"
+    SESSION_PANE = "a headless agent's own pane, where the agent's messages and the typed prompts are the content"
     LOG_FILE = "a stored log file's own lines, printed as they were written"
     RETIRE_IDENTITY = "the exact retirement outcome a session manager parses"
 

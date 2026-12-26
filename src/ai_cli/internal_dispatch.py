@@ -342,6 +342,10 @@ def _dispatch_internal(argv: list[str]) -> None:
         sys.exit(1 if failure else 0)
     elif action == "name-codex-session":
         _name_codex_session_command(argv[1:])
+    elif action == "codex-headless-check":
+        from . import codex_headless as _codex_headless
+
+        sys.exit(_codex_headless.check(argv[1:]))
     elif action == "codex-publisher":
         from . import codex_publisher as _codex_publisher
 

@@ -1170,6 +1170,20 @@ def read_codex_publisher_config(config: dict) -> dict:
     return result
 
 
+def read_codex_headless_enabled(config: dict) -> bool:
+    """Whether a detached Codex session runs without its terminal UI (``[codex.headless] enabled``, on by default)."""
+    codex = config.get("codex", {})
+    if not isinstance(codex, dict):
+        raise ValueError("codex must be a table")
+    section = codex.get("headless", {})
+    if not isinstance(section, dict):
+        raise ValueError("codex.headless must be a table")
+    enabled = section.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ValueError("codex.headless.enabled must be true or false")
+    return enabled
+
+
 def read_codex_sandbox_roots(config: dict) -> list[Path] | None:
     """Read the opt-in list of extra paths for a workspace-write Codex launch."""
     codex = config.get("codex", {})
@@ -1344,6 +1358,11 @@ require_remote_control = true
 ## Where a parked relaunch appends its one-line record (default: relaunch-hold.log in the
 ## launcher's state directory).
 # background_hold_log = "/path/to/log"
+
+[codex.headless]
+## A Codex session started with --detached runs in the shared Codex daemon with no terminal
+## UI, so every client of the account can read and prompt it. false starts the terminal UI.
+# enabled = true
 
 [codex.publisher]
 

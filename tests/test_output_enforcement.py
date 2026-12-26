@@ -92,6 +92,7 @@ LIVE_DISPLAY_MODULES = {"rich.live", "rich.progress", "rich.status"}
 # (file, top-level function or assigned name) -> why it may carry an ANSI escape literal.
 # A None name covers the whole file.
 ESCAPE_LITERAL_ALLOWLIST = {
+    ("codex_headless.py", "_BRACKETED_PASTE"): "terminal modes and key markers of a pasted block, not a styled line",
     ("transport.py", "_TERMINAL_RESTORE"): "terminal-control resets after a remote program, not a styled line",
     ("session_restart.py", "_PREVIOUS_TERMINAL_RESET"): "the retired terminal restore, compared, never written",
     ("quota.py", None): "statusline segments Claude Code renders verbatim; the statusline path must not import Rich",

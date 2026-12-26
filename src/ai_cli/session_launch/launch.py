@@ -17,7 +17,6 @@ from typing import NoReturn
 from .. import agy_session as _agy_session
 from .. import compact_transport as _compact_transport
 from .. import config as _config
-from .. import direnv_setup as _direnv_setup
 from .. import firstmate as _firstmate
 from .. import iterm2 as _iterm2
 from .. import launch_lock as _launch_lock
@@ -56,6 +55,7 @@ from ..launch_reporter import LaunchReporter
 from ..output import Tag
 from . import agy_once as _agy_once
 from . import claude_resume as _claude_resume
+from . import detached as _detached_launch
 from . import engine_command as _engine_command
 from . import identity as _session_identity
 from . import migration as _launch_migration
@@ -360,31 +360,6 @@ def _split_attach(session_name: str, reporter: LaunchReporter) -> None:
         )
         return
     reporter.phase("session").outcome(f"{session_name} attached in an iTerm2 split pane")
-
-
-@_launch_lock.released_on_return
-def _preflight_direnv(
-    *, config: dict, dry_run: bool, project: str, project_prefix_override: str, remote: bool, reporter: LaunchReporter
-) -> None:
-    """Check direnv for the repository the session runs in, installing it unless this is a dry run."""
-    # A dry run reports what is missing but installs nothing.
-    # -p names the repo the session runs in, so its .envrc decides, not the cwd's.
-    _direnv_root = Path.cwd()
-    if project and not remote:
-        try:
-            aliases = _config.get_project_aliases(project=project, prefix=project_prefix_override)
-            _named_dir = _config._find_project_dir(_config.resolve_project_alias(project, aliases))
-        except _config.ProjectPrefixError as exc:
-            reporter.error("request", str(exc))
-            sys.exit(1)
-        if _named_dir.is_dir():
-            _direnv_root = _named_dir
-    _direnv_result = _direnv_setup.ensure_direnv(_direnv_root, config, auto_install=not dry_run)
-    # ensure_direnv reports its own installs and remediation through the active
-    # reporter; the fast no-op is verbose-only so a routine launch is not told
-    # about a check that took milliseconds and changed nothing.
-    if _direnv_result.installed:
-        reporter.detail("direnv", _direnv_result.detail or "ready")
 
 
 def _resolve_project_prefix(
@@ -990,6 +965,14 @@ def _launch_on_remote_host(
         or remote_pane_session
         or _session._new_session_display_name(engine, remote_prefix, name, True)
     )
+    if "--detached" in (remote_args or []):
+        sys.exit(
+            _detached_launch.run_remote(
+                ["ssh", "-T", *ssh_args[2:], f"{remote_shell} -l -c {shlex.quote(remote_cmd)}"],
+                f"{_r_ai_name} running detached on {remote_alias or host}",
+                reporter,
+            )
+        )
     _iterm2_remote_slot = _iterm2._assign_iterm2_color_slot(_r_ai_name, engine)
     _iterm2._emit_iterm2_profile_setup(
         _r_ai_name,
@@ -2612,6 +2595,7 @@ def _do_session_launch(
     full_exit_boot: str = "",
     new_session_override: str = "",
     slug_approval: str = "",
+    codex_tui_reason: str = "",
 ) -> None:
     agent_diagnostic_path = os.environ.pop(AGENT_DIAGNOSTIC_ENV, "")
     # One reporter for every line this launch prints. Defaulting to the active one
@@ -2679,7 +2663,7 @@ def _do_session_launch(
         _recorded_repo.enter_recorded_repo(name, reporter)
 
     if not no_direnv:
-        _preflight_direnv(
+        _terminal._preflight_direnv(
             config=config,
             dry_run=dry_run,
             project=project,
@@ -3261,6 +3245,8 @@ def _do_session_launch(
     # Antigravity (engine "g") resolves its confirmed conversation ID inside agy_session.
     uuid = None
 
+    codex_headless = False
+
     def _register_run_state(*, new_start):
         try:
             if detached:
@@ -3278,6 +3264,8 @@ def _do_session_launch(
             }
             if unlocked:
                 _launch_opts["unlocked"] = True
+            if codex_headless:
+                _launch_opts["codex_headless"] = True
             if engine == "g" and agy_overrides is not None:
                 _agy_recipe_opts = agy_overrides.to_recipe_dict()
                 if _agy_recipe_opts:
@@ -3398,7 +3386,8 @@ def _do_session_launch(
         },
         probe_repo=probe_repo,
     )
-    script = _session_script.get_engine_script(
+    build_script = functools.partial(
+        _session_script.get_engine_script,
         engine,
         ai_name,
         session_id,
@@ -3456,9 +3445,16 @@ def _do_session_launch(
     # mtime check detects updates (e.g. after `ai update`) and hot-reloads. Written
     # only when the template actually changed — otherwise a plain re-attach would bump
     # the mtime and make the running wrapper exec a pointless reload.
-    _register_run_state(new_start=existing.returncode != 0)
     _sessions_dir = _config.get_xdg_state_home() / "sessions"
     _script_path = str(_sessions_dir / f"{session_id}.sh")
+    codex_headless = engine == "cx" and _detached_launch.codex_headless(
+        detached=detached,
+        running=Path(_script_path) if existing.returncode == 0 else None,
+        replay_recipe=replay_recipe,
+        tui_reason=codex_tui_reason,
+    )
+    _register_run_state(new_start=existing.returncode != 0)
+    script = build_script(codex_headless=codex_headless)
     _engine_command._write_launch_script_if_changed(Path(_script_path), script)
 
     if existing.returncode == 0:

@@ -72,6 +72,7 @@ def _session_command(engine: str):
         firstmate=False,
         new_session_override="",
         slug_approval="",
+        codex_tui_reason="",
     ):
         if remote_machine and not remote:
             raise click.UsageError("--remote-machine requires -R/--remote")
@@ -198,6 +199,7 @@ def _session_command(engine: str):
                 firstmate=firstmate,
                 new_session_override=new_session_override,
                 slug_approval=slug_approval,
+                codex_tui_reason=codex_tui_reason,
             )
         except Exception as exc:
             launch_log.record_exception(exc)
@@ -444,6 +446,9 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
         )
     if options.get("detached") and (options.get("bare") or options.get("split")):
         raise click.UsageError("--detached cannot be combined with --bare or --split")
+    tui_reason = options.get("codex_tui_reason") or ""
+    if tui_reason and not options.get("detached"):
+        raise click.UsageError("-y/--tui applies to --detached; an attached Codex session always has its terminal UI")
     if options.get("sandbox") and options.get("unlocked"):
         raise click.UsageError("cannot combine -s/--sandbox and -U/--unlocked")
     if engine == "cx" and codex_passthrough_args(ctx.args) != ctx.args:
@@ -536,7 +541,7 @@ def _dispatch_session(engine: str, ctx, options: dict) -> None:
         if take_over and options.get("remote"):
             remote_args = [*remote_args, _session_identity.TAKE_OVER_OPTS[1]]
         if options.get("detached") and options.get("remote"):
-            remote_args = [*remote_args, "--detached"]
+            remote_args = [*remote_args, "--detached", *(["--tui", tui_reason] if tui_reason else [])]
         _session_command(engine)(
             ctx,
             **options,

@@ -1,0 +1,1 @@
+- `ai cx NAME -R --detached` returns once the session runs on the remote host. It no longer opens the attach loop, changes the pane profile, or records the session as ended.

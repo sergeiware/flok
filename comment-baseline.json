@@ -103,7 +103,7 @@
   "src/ai_cli/session_launch/claude_resume.py": 13,
   "src/ai_cli/session_launch/engine_command.py": 20,
   "src/ai_cli/session_launch/identity.py": 8,
-  "src/ai_cli/session_launch/launch.py": 461,
+  "src/ai_cli/session_launch/launch.py": 456,
   "src/ai_cli/session_launch/migration.py": 3,
   "src/ai_cli/session_launch/remote.py": 15,
   "src/ai_cli/session_launch/terminal.py": 2,

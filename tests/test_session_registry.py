@@ -248,6 +248,28 @@ def test_given_an_unnamed_launch_when_recorded_then_relaunch_argv_names_the_reso
     assert record["relaunch_argv"] == ["ai", "c", "-W", record["name"]]
 
 
+@pytest.mark.parametrize("remote_exit", [0, 3])
+def test_given_a_detached_remote_launch_when_it_returns_then_nothing_attaches_and_no_record_ends(
+    state_home, iterm2_toml, outside_iterm2, remote_exit
+):
+    commands = []
+
+    def remote_host(command, **kwargs):
+        if isinstance(command, (list, tuple)) and "--detached" in str(command[-1]):
+            commands.append(list(command))
+            return subprocess.CompletedProcess(command, remote_exit)
+        return _remote_preflight(command, **kwargs)
+
+    attached = MagicMock()
+    code = _launch_remote(["ai", "cx", "1", "-R", "--detached"], runner=attached, run=remote_host)
+
+    assert code == remote_exit
+    assert len(commands) == 1
+    assert commands[0][:2] == ["ssh", "-T"]
+    attached.assert_not_called()
+    assert not _snapshot(state_home)
+
+
 def test_given_tracking_enabled_when_remote_session_launched_then_record_holds_alias_and_no_host_user_or_key(
     state_home, iterm2_toml, outside_iterm2
 ):

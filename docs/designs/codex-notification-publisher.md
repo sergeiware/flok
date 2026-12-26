@@ -27,7 +27,9 @@ The code is `src/ai_cli/codex_publisher.py`, called from two places in a supervi
 - The launch trampoline, `python -m ai_cli.codex_session launch`, which reserves the slot
   record and then execs Codex, calls `attach` just before that exec. `attach` runs begin,
   starts the app-server as the trampoline's own child, runs running, and returns the TUI's
-  attach arguments, which replace `--no-daemon` in the exec'd command.
+  attach arguments, which replace `--no-daemon` in the exec'd command. A session without the
+  terminal UI has another engine, described in
+  [Detached Codex sessions without a terminal UI](codex-headless-sessions.md).
 - The session script's `_run_codex` starts `ai internal codex-publisher monitor` in the
   background just before the launch, as the script's own child. The trampoline hands it the
   record and engine through a per-launch file. After the launch returns, the script sends the

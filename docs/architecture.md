@@ -152,6 +152,7 @@ What it is for: hiding the differences between Claude Code, Antigravity, Pi and 
 - [`codex_session.py`](../src/ai_cli/codex_session.py), [`agy_session.py`](../src/ai_cli/agy_session.py), [`pi_session.py`](../src/ai_cli/pi_session.py): per-client identity, slot and flag handling.
 - [`codex_control.py`](../src/ai_cli/codex_control.py), [`agy_control.py`](../src/ai_cli/agy_control.py), [`agy_confined_bridge.py`](../src/ai_cli/agy_confined_bridge.py), [`control_bridge.py`](../src/ai_cli/control_bridge.py): live slot attestation bridges.
 - [`codex_publisher.py`](../src/ai_cli/codex_publisher.py), [`codex_display.py`](../src/ai_cli/codex_display.py), [`live_sessions.py`](../src/ai_cli/live_sessions.py): Codex notifications, display and the census of live Codex sessions.
+- [`codex_headless.py`](../src/ai_cli/codex_headless.py), [`codex_daemon.py`](../src/ai_cli/codex_daemon.py), [`codex_thread_view.py`](../src/ai_cli/codex_thread_view.py), [`session_launch/detached.py`](../src/ai_cli/session_launch/detached.py): detached Codex sessions on the shared daemon with no terminal UI.
 
 Connects to: session launch (flags and resume targets), adoption, names (a name is released only when its transcript is gone).
 

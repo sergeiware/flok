@@ -121,7 +121,12 @@ def _script_recipe(name: str, engine: str, cwd: str, argv: list[str], script: Pa
         "cwd": cwd,
         "project": meta["project_name"],
         "engine": engine,
-        "options": {"is_remote": True, "sandbox": meta["sandbox"], "notify": meta.get("notify", False)},
+        "options": {
+            "is_remote": True,
+            "sandbox": meta["sandbox"],
+            "notify": meta.get("notify", False),
+            **({"codex_headless": True} if meta.get("codex_headless") else {}),
+        },
         "extra_args": [],
         "shell": os.environ.get("SHELL", ""),
         "argv": replay,

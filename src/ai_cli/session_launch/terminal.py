@@ -683,3 +683,26 @@ def ensure_codex_on_path() -> bool:
         os.environ["PATH"] = os.pathsep.join((current_path, user_bin))
         return True
     return False
+
+
+@_launch_lock.released_on_return
+def _preflight_direnv(
+    *, config: dict, dry_run: bool, project: str, project_prefix_override: str, remote: bool, reporter: LaunchReporter
+) -> None:
+    """Check direnv for the repository the session runs in, installing it unless this is a dry run.
+
+    ``-p`` names that repository, so its .envrc decides, not the one of the current directory.
+    """
+    _direnv_root = Path.cwd()
+    if project and not remote:
+        try:
+            aliases = _config.get_project_aliases(project=project, prefix=project_prefix_override)
+            _named_dir = _config._find_project_dir(_config.resolve_project_alias(project, aliases))
+        except _config.ProjectPrefixError as exc:
+            reporter.error("request", str(exc))
+            sys.exit(1)
+        if _named_dir.is_dir():
+            _direnv_root = _named_dir
+    _direnv_result = _direnv_setup.ensure_direnv(_direnv_root, config, auto_install=not dry_run)
+    if _direnv_result.installed:
+        reporter.detail("direnv", _direnv_result.detail or "ready")

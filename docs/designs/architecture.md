@@ -110,16 +110,19 @@ The tool installs as a single `ai` command. There is no server component — all
 | `client_checkout.py` | Bring an editable client checkout up to its upstream target before a remote launch |
 | `codex_adopt.py` | Adopt a stopped thread from Codex's local session store |
 | `codex_control.py` | Live Codex slot attestation bridge; delivery remains on the TUI pane |
+| `codex_daemon.py` | Client for a Codex app-server socket, and the shared daemon's address |
 | `codex_display.py` | Pass the verified local graphical session display environment to a Codex child |
 | `codex_engine_rpc.py` | JSON-RPC client for the Codex app-server engine |
 | `codex_gateway_dispatch.py` | Local Codex policy gateway request dispatcher |
 | `codex_gateway_ingress.py` | Local Unix-socket WebSocket ingress with peer credential verification |
 | `codex_gateway_policy.py` | Gateway policy admission over engine RPC and policy fence |
+| `codex_headless.py` | Run a detached Codex session on the shared daemon with no terminal UI |
 | `codex_policy_fence.py` | Single-owner policy fence requiring fresh attestation after settings changes |
 | `codex_policy_gateway.py` | Runnable local policy gateway mediating a private Codex stdio app-server |
 | `codex_policy_readback.py` | Strict readback verification of Codex thread and config permission policy |
 | `codex_publisher.py` | Launcher side of the Codex notification publisher |
 | `codex_session.py` | Codex session identity: confirmed thread per slot and session name management |
+| `codex_thread_view.py` | Private socket that shows a publisher one thread of the shared daemon |
 | `compact_transport.py` | Resolve the transport used to submit an auto-compact prompt into a session |
 | `configured_command.py` | Cross-platform launcher for user-configured commands |
 | `control_bridge.py` | Shared readiness wait and diagnostics for POSIX slot control bridges |
