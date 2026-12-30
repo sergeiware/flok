@@ -67,6 +67,10 @@ def test_missing_or_timed_out_command_is_refused(monkeypatch, identity):
     assert restart.codex_host_idle(["probe"], identity) is False
 
 
+def test_nonzero_exit_is_refused_even_when_output_says_idle(monkeypatch, identity):
+    assert run_probe(monkeypatch, identity, answer(identity), returncode=1) is False
+
+
 def test_host_proof_runs_before_and_inside_lock_and_at_final_recheck(monkeypatch, identity):
     held = []
     observations = []
