@@ -221,6 +221,11 @@ def begin(name, launch_metadata, supervisor_pid, full_exit_protocol):
             for key in ("sandbox", "is_remote", "notify"):
                 if options[key]:
                     argv.append("--" + key.replace("_", "-"))
+            extra_args = meta.get("extra_args", [])
+            if not isinstance(extra_args, list) or any(not isinstance(arg, str) for arg in extra_args):
+                raise ValueError("invalid engine arguments in launch metadata")
+            if extra_args:
+                argv.extend(["--", *extra_args])
             recipe = {
                 "engine": engine,
                 "session_name": name,
@@ -229,7 +234,7 @@ def begin(name, launch_metadata, supervisor_pid, full_exit_protocol):
                 "project": project,
                 "argv": argv,
                 "options": options,
-                "extra_args": [],
+                "extra_args": extra_args,
             }
             if not state.valid_boot_recipe({"name": name, "owning_host": host, "boot_recipe": recipe}):
                 raise ValueError("invalid launch recovery recipe")

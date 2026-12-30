@@ -513,6 +513,7 @@ def get_engine_script(
     restart_model: str = "",
 ) -> str:
     from . import agy_session as _agy_session
+    from .codex_session import codex_passthrough_args
 
     # Validate UUID before interpolating into bash script (defense-in-depth)
     if session_id_uuid and not re.fullmatch(r"[0-9a-f-]{36}", session_id_uuid):
@@ -570,7 +571,10 @@ def get_engine_script(
     agy_supervisor_after_child = "        unset AI_CLI_AGY_SIGN_IN_VERIFIED\n" if engine == "g" else ""
     agy_extra_tokens = " ".join(shlex.quote(arg) for arg in resolved_agy_args)
     resolved_claude_args = list(claude_args or []) if engine == "c" else []
-    resolved_codex_args = list(codex_args or []) if engine == "cx" else []
+    claude_separator = resolved_claude_args.index("--") if "--" in resolved_claude_args else len(resolved_claude_args)
+    claude_options = resolved_claude_args[:claude_separator]
+    claude_positionals = resolved_claude_args[claude_separator:]
+    resolved_codex_args = codex_passthrough_args(codex_args or []) if engine == "cx" else []
     resolved_pi_args = list(pi_args or []) if engine == "p" else []
     if engine == "p":
         from . import pi_session as _pi_session
@@ -609,26 +613,27 @@ def get_engine_script(
                 is_firstmate=_session_model.is_firstmate_session(
                     ai_name, chief_session_name=_session_model.read_firstmate_session_name()
                 ),
-                existing_args=resolved_claude_args,
+                existing_args=claude_options,
             )
             if policy is not None
             else []
         )
         _has_rc_flag = any(
             arg in {"--remote-control", "--no-remote-control"} or arg.startswith("--remote-control=")
-            for arg in resolved_claude_args
+            for arg in claude_options
         )
         claude_rc_flags = ["--remote-control", ai_name] if (_rc_required and not _has_rc_flag) else []
         claude_extra_flags = [
             *claude_policy_flags,
             *claude_rc_flags,
-            *_session_model.claude_append_system_prompt_flags(resolved_claude_args),
-            *resolved_claude_args,
+            *_session_model.claude_append_system_prompt_flags(claude_options),
+            *claude_options,
         ]
     else:
         _rc_required = False
         claude_extra_flags = []
     claude_flag_tokens = (" " + " ".join(shlex.quote(arg) for arg in claude_extra_flags)) if claude_extra_flags else ""
+    claude_extra_tokens = " " + shlex.join(claude_positionals) if claude_positionals else ""
     codex_extra_tokens = (
         (" -- " + " ".join(shlex.quote(arg) for arg in resolved_codex_args)) if resolved_codex_args else ""
     )
@@ -762,22 +767,24 @@ def get_engine_script(
         if resolved_pi_args:
             _meta_dict["pi_args"] = resolved_pi_args
     _meta = json.dumps(_meta_dict)
-    _generation_meta = json.dumps(
-        {
-            key: json.loads(_meta)[key]
-            for key in (
-                "engine",
-                "ai_name",
-                "session",
-                "project_prefix",
-                "project_name",
-                "worktree_dir",
-                "sandbox",
-                "is_remote",
-                "notify",
-            )
-        }
-    )
+    generation_meta = {
+        key: _meta_dict[key]
+        for key in (
+            "engine",
+            "ai_name",
+            "session",
+            "project_prefix",
+            "project_name",
+            "worktree_dir",
+            "sandbox",
+            "is_remote",
+            "notify",
+        )
+    }
+    extra_args = resolved_claude_args or resolved_codex_args or resolved_agy_args or resolved_pi_args
+    if extra_args:
+        generation_meta["extra_args"] = extra_args
+    _generation_meta = json.dumps(generation_meta)
 
     _codex_publisher_start, _codex_publisher_end = (
         (_CODEX_PUBLISHER_START, _CODEX_PUBLISHER_END) if engine == "cx" and _codex_publisher_configured() else ("", "")
@@ -1802,7 +1809,7 @@ def get_engine_script(
         shift
         while (( $# )); do
           case "$1" in
-            (--resume|--) break ;;
+            (--) break ;;
             (--model) shift; (( $# )) || break ;;
             (--model=*) ;;
             (*) _restart_argv+=("$1") ;;
@@ -2623,9 +2630,9 @@ with open(path, 'w') as f:
           if [[ $resolve_status -eq 0 && -n "$matched_file" ]]; then
             session_id="${{matched_file##*[/\\\\]}}"
             session_id="${{session_id%.jsonl}}"
-            run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings{claude_flag_tokens} --resume "$session_id" --name "$ai_name" "$resume_msg"
+            run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings{claude_flag_tokens} --resume "$session_id" --name "$ai_name"{claude_extra_tokens} "$resume_msg"
           else
-            run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings{claude_flag_tokens} --name "$ai_name" "$resume_msg"
+            run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings{claude_flag_tokens} --name "$ai_name"{claude_extra_tokens} "$resume_msg"
           fi
         elif [[ "$engine" == "g" ]]; then
           _run_agy --prompt-interactive "$resume_msg"
@@ -2660,9 +2667,9 @@ with open(path, 'w') as f:
           elif [[ $resolve_status -eq 0 && -n "$matched_file" ]]; then
             session_id="${{matched_file##*[/\\\\]}}"
             session_id="${{session_id%.jsonl}}"
-            run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings{claude_flag_tokens} --resume "$session_id" --name "$ai_name"
+            run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings{claude_flag_tokens} --resume "$session_id" --name "$ai_name"{claude_extra_tokens}
           else
-            run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings{claude_flag_tokens} --name "$ai_name"
+            run_agent claude $claude_perms_flag $claude_mode_settings_flag $claude_mode_settings{claude_flag_tokens} --name "$ai_name"{claude_extra_tokens}
           fi
         elif [[ "$engine" == "g" ]]; then
           _run_agy
