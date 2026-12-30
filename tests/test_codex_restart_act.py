@@ -48,7 +48,7 @@ def test_good_path_records_verified_restart_and_signals_once(world, monkeypatch)
     assert report["reason"] == "restarted"
     assert len(sent) == 1 and sent[0][0] == identity.pid
     request = json.loads(restart.state_paths(identity.session)[2].read_text(encoding="utf-8"))
-    assert request["status"] == "complete" and request["thread"] == identity.thread
+    assert request["status"] == "verified" and request["thread"] == identity.thread
 
 
 def test_failed_verification_fences_a_second_attempt(world, monkeypatch):
@@ -171,3 +171,70 @@ def test_restart_routes_codex_without_changing_claude_check(world, monkeypatch, 
     monkeypatch.setattr(restart, "_pane", lambda _: ("c-example", "%88"))
     monkeypatch.setattr(restart, "_check", lambda record, *_: {"reason": record["name"]})
     assert restart.restart("c-example", check=True)["reason"] == "claude"
+
+
+def test_crash_after_signal_recovers_by_verifying_without_second_signal(world, monkeypatch):
+    identity, settings, sent = world
+    identity = replace(identity, thread="11111111-1111-4111-8111-111111111111")
+    monkeypatch.setattr(restart, "codex_restart_identity", lambda _: identity)
+
+    def crash(pid, sig):
+        sent.append((pid, sig))
+        raise SystemExit("actor died after signal")
+
+    monkeypatch.setattr(restart.os, "kill", crash)
+    with pytest.raises(SystemExit):
+        restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})
+    request = json.loads(restart.state_paths(identity.session)[2].read_text())
+    assert request["status"] == "signalled"
+    assert request["thread"] == identity.thread
+    monkeypatch.setattr(restart, "verify_codex_replacement", lambda *_: restart._report("restarted", local="VERIFIED"))
+    report = restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})
+    assert report["reason"] == "restarted"
+    assert len(sent) == 1
+    assert json.loads(restart.state_paths(identity.session)[2].read_text())["status"] == "verified"
+
+
+def test_recovery_is_reachable_after_old_process_leaves_the_census(world, monkeypatch):
+    identity, settings, sent = world
+    identity = replace(identity, thread="11111111-1111-4111-8111-111111111111")
+    monkeypatch.setattr(restart, "codex_restart_identity", lambda _: identity)
+
+    def crash(pid, sig):
+        sent.append((pid, sig))
+        raise SystemExit("actor died after signal")
+
+    monkeypatch.setattr(restart.os, "kill", crash)
+    with pytest.raises(SystemExit):
+        restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})
+    monkeypatch.setattr(restart.config, "load_config", dict)
+    monkeypatch.setattr(restart.config, "read_restart_config", lambda _: settings)
+    monkeypatch.setattr(restart, "load_commands", lambda: {"codex_idle": ["adapter"]})
+    monkeypatch.setattr(restart, "verify_codex_replacement", lambda *_: restart._report("restarted", local="VERIFIED"))
+
+    def no_census(_):
+        raise AssertionError("verification must not require the old process to remain in the census")
+
+    monkeypatch.setattr(restart, "resolve_target", no_census)
+    assert restart.restart(identity.session)["reason"] == "restarted"
+    assert len(sent) == 1
+
+
+def test_recovery_releases_lock_while_the_orphaned_child_launches(world, monkeypatch):
+    identity, settings, _ = world
+    identity = replace(identity, thread="11111111-1111-4111-8111-111111111111")
+    monkeypatch.setattr(restart, "codex_restart_identity", lambda _: identity)
+
+    def crash(_pid, _sig):
+        raise SystemExit("actor died")
+
+    monkeypatch.setattr(restart.os, "kill", crash)
+    with pytest.raises(SystemExit):
+        restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})
+
+    def verify(*_):
+        with restart.session_lock(identity.session):
+            return restart._report("restarted", local="VERIFIED")
+
+    monkeypatch.setattr(restart, "verify_codex_replacement", verify)
+    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "restarted"

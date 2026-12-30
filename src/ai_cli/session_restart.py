@@ -2280,6 +2280,87 @@ def codex_relaunch_gate(session: str) -> None:
         raise Refusal("no-boot-recipe", "Codex relaunch is not proved") from exc
 
 
+def _recover_codex_attempt(session: str, commands: dict, settings: dict, *, check: bool) -> dict | None:
+    """Verify without a second signal, releasing the lock so an orphaned child can launch."""
+    _, result_path, request_path = state_paths(session)
+    if not request_path.exists():
+        return None
+    with session_lock(session) as check_lock:
+        request = _object(request_path)
+        if request.get("engine") != "cx" or request.get("status") != "signalled":
+            return None
+        if check:
+            raise Refusal("restart-fenced", "previous restart needs verification")
+        check_lock()
+    try:
+        old = CodexRestartIdentity(**request["identity"])
+        publisher = CodexPublisherEvidence(**request["publisher"])
+        if (
+            request.get("version") != 2
+            or request.get("session") != session
+            or old.session != session
+            or old.thread != request.get("thread")
+            or str(uuid.UUID(old.thread)) != old.thread
+            or not isinstance(publisher.publisher_id, str)
+            or not publisher.publisher_id
+            or not isinstance(publisher.version, str)
+            or not publisher.version
+            or not isinstance(request["expected_version"], str)
+            or not request["expected_version"]
+        ):
+            raise ValueError("invalid restart journal")
+        supervisor_identity = ProcessIdentity(**request["supervisor_identity"])
+        child_identity = ProcessIdentity(**request["old_child_identity"])
+        agent_identity = ProcessIdentity(**request["old_agent_identity"])
+        managed = Managed(
+            session,
+            old.pane,
+            old.generation,
+            request["supervisor_pid"],
+            supervisor_identity,
+            request["old_child_pid"],
+            child_identity,
+            agent_identity,
+            Path(request["cwd"]),
+            "",
+            {},
+        )
+        report = verify_codex_replacement(
+            old,
+            publisher,
+            managed,
+            request["expected_version"],
+            commands.get("codex_idle") or [],
+            settings["relaunch_timeout_seconds"],
+        )
+    except (KeyError, TypeError, ValueError):
+        raise Refusal("restart-fenced", "restart journal cannot be verified") from None
+    with session_lock(session) as check_lock:
+        check_lock()
+        if _object(request_path) != request:
+            raise Refusal("restart-fenced", "restart journal changed during verification")
+        succeeded = report["reason"] == "restarted"
+        _atomic_json(
+            result_path,
+            {
+                "session_id": old.thread,
+                "last_restart": time.time(),
+                "failed": not succeeded,
+                "reason": report["reason"],
+            },
+        )
+        _atomic_json(
+            request_path, {**request, "status": "verified" if succeeded else "failed", "result": report["reason"]}
+        )
+        return report
+
+
+def _record_codex_signal(path: Path, request: dict) -> None:
+    """Sync the write-ahead signal fence so a crash permits verification, never another signal."""
+    request["status"] = "signalled"
+    _atomic_json(path, request)
+
+
 def restart_codex(
     session: str, settings: dict, commands: dict, *, check: bool = False, pre_signal: Callable[[], None] | None = None
 ) -> dict:
@@ -2287,6 +2368,9 @@ def restart_codex(
     try:
         if not _signal_supported():
             raise Refusal("no-mechanism", "Codex restart requires a supported process signal")
+        recovered = _recover_codex_attempt(session, commands, settings, check=check)
+        if recovered is not None:
+            return recovered
         identity = codex_restart_identity(session)
         command = commands.get("codex_idle") or []
         managed = codex_managed_gate(identity, settings)
@@ -2303,7 +2387,7 @@ def restart_codex(
                     and previous.get("engine") == "cx"
                     and previous.get("session") == session
                     and previous.get("thread") == identity.thread
-                    and previous.get("status") == "complete"
+                    and previous.get("status") == "verified"
                     and previous.get("result") == "restarted"
                 ):
                     raise Refusal("restart-fenced", "previous restart needs explicit recovery")
@@ -2332,7 +2416,9 @@ def restart_codex(
                 "thread": identity.thread,
                 "generation": identity.generation,
                 "request_id": str(uuid.uuid4()),
-                "status": "prepared",
+                "status": "written",
+                "identity": asdict(identity),
+                "publisher": asdict(old_publisher),
                 "cwd": str(cwd),
                 "supervisor_pid": managed.supervisor_pid,
                 "supervisor_identity": asdict(managed.supervisor_identity),
@@ -2355,8 +2441,6 @@ def restart_codex(
                 "reason": "interrupted",
             }
             _atomic_json(result_path, result)
-            request["status"] = "acting"
-            _atomic_json(request_path, request)
             try:
                 recheck()
                 if (
@@ -2366,6 +2450,8 @@ def restart_codex(
                 ):
                     raise Refusal("identity", "Codex supervisor or publisher changed before action")
                 codex_relaunch_gate(session)
+                recheck()
+                _record_codex_signal(request_path, request)
                 recheck()
                 os.kill(identity.pid, signal.SIGTERM)
                 report = verify_codex_replacement(
@@ -2380,7 +2466,7 @@ def restart_codex(
             succeeded = report["reason"] == "restarted"
             _atomic_json(result_path, {**result, "reason": report["reason"], "failed": not succeeded})
             _atomic_json(
-                request_path, {**request, "status": "complete" if succeeded else "failed", "result": report["reason"]}
+                request_path, {**request, "status": "verified" if succeeded else "failed", "result": report["reason"]}
             )
             return report
     except Refusal as exc:
@@ -2452,6 +2538,7 @@ def prepare_request(record: dict, managed: Managed, settings: dict) -> dict:
         raise Refusal("supervisor-upgrade-required", "prepared child digest differs")
     request = {
         "version": 1,
+        "engine": "c",
         "request_id": str(uuid.uuid4()),
         "status": "prepared",
         "session_id": record["sessionId"],
@@ -2641,17 +2728,13 @@ def _launch_path(session: str, request: dict) -> Path:
     return state_paths(session)[2].with_name(f"{session}.{request['request_id']}.launched")
 
 
-def child_pin(session: str, title: str) -> tuple[int, str]:
+def _claude_child_pin(session: str, title: str, request: dict) -> tuple[int, str]:
     """Internal child protocol: 3 ordinary launch, 0 exact transcript, 4 exact transcript (event-completion), 1 fenced.
 
     A request is not consumed. A per-request exclusive launch receipt prohibits
     relaunching even the pinned conversation twice after a failed resume.
     """
-    _, _, path = state_paths(session)
-    if not path.exists():
-        return 3, ""
     try:
-        request = _object(path)
         if request.get("status") == "complete":
             if (
                 request.get("version") != 1
@@ -2690,7 +2773,7 @@ def child_pin(session: str, title: str) -> tuple[int, str]:
         return 1, ""
 
 
-def codex_child_pin(session: str) -> tuple[int, str]:
+def _codex_child_pin(session: str, request: dict, path: Path) -> tuple[int, str]:
     """Resolve an explicitly authorized Codex restart, or leave the child fenced.
 
     A durable exclusive receipt allows one replacement launch per request. The
@@ -2699,27 +2782,31 @@ def codex_child_pin(session: str) -> tuple[int, str]:
     from .codex_session import _thread_id
 
     try:
-        _, _, path = state_paths(session)
-        if not path.exists():
-            return 3, ""
-        request = _object(path)
         if request.get("version") != 2 or request.get("engine") != "cx" or request.get("session") != session:
             raise ValueError("request identity invalid")
         thread = request["thread"]
         if not _thread_id(thread) or str(uuid.UUID(request["request_id"])) != request["request_id"]:
             raise ValueError("request pin invalid")
-        if request.get("status") == "complete" and request.get("result") == "restarted":
-            return 3, ""
-        if (
-            request.get("status") != "acting"
-            or not _number(request["expires_at"])
-            or time.time() >= request["expires_at"]
+        if request.get("status") in ("signalled", "verified"):
+            pinned = CodexRestartIdentity(**request["identity"])
+            publisher = CodexPublisherEvidence(**request["publisher"])
+            if (
+                (pinned.session, pinned.pane, pinned.thread, pinned.generation, pinned.pid)
+                != (session, request["pane"], thread, request["generation"], request["old_agent_pid"])
+                or not isinstance(publisher.publisher_id, str)
+                or not publisher.publisher_id
+                or not isinstance(publisher.version, str)
+                or not publisher.version
+            ):
+                raise ValueError("publisher or thread pin changed")
+        verified = request.get("status") == "verified" and request.get("result") == "restarted"
+        if (not verified and request.get("status") != "signalled") or (
+            not verified and (not _number(request["expires_at"]) or time.time() >= request["expires_at"])
         ):
             raise ValueError("request not acting or expired")
-        if not _same(request["owner_pid"], request["owner_identity"]) or not _same(
-            request["supervisor_pid"], request["supervisor_identity"]
-        ):
-            raise ValueError("restart owner or supervisor changed")
+        owner_alive = _same(request["owner_pid"], request["owner_identity"])
+        if not _same(request["supervisor_pid"], request["supervisor_identity"]):
+            raise ValueError("restart supervisor changed")
         pane = request["pane"]
         shown = (
             _run(
@@ -2741,36 +2828,79 @@ def codex_child_pin(session: str) -> tuple[int, str]:
             raise ValueError("launch script or working directory changed")
         if psutil.Process(os.getppid()).ppid() != request["supervisor_pid"]:
             raise ValueError("replacement child ownership changed")
+        if verified:
+            return 0, thread
         for prefix in ("old_child", "old_agent"):
             _clear_proof(
                 {"old_agent_pid": request[f"{prefix}_pid"], "old_agent_identity": request[f"{prefix}_identity"]}
             )
-        try:
-            with session_lock(session):
-                raise ValueError("restart lock abandoned")
-        except Refusal as exc:
-            if exc.reason != "locked":
-                raise
-        with _launch_path(session, request).open("x", encoding="utf-8") as output:
-            json.dump(
-                {
-                    "request_id": request["request_id"],
-                    "child_pid": os.getppid(),
-                    "child_start_time": psutil.Process(os.getppid()).create_time(),
-                },
-                output,
-            )
-            output.flush()
-            os.fsync(output.fileno())
-        if os.name == "posix":
-            directory = os.open(path.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
+
+        @contextlib.contextmanager
+        def receipt_fence():
+            if owner_alive:
+                try:
+                    with session_lock(session):
+                        raise ValueError("restart lock abandoned")
+                except Refusal as exc:
+                    if exc.reason != "locked":
+                        raise
+                yield
+            else:
+                _clear_proof({"old_agent_pid": request["owner_pid"], "old_agent_identity": request["owner_identity"]})
+                with session_lock(session) as check_lock:
+                    check_lock()
+                    if _object(path) != request:
+                        raise ValueError("restart journal changed")
+                    yield
+                    check_lock()
+
+        with receipt_fence():
+            with _launch_path(session, request).open("x", encoding="utf-8") as output:
+                json.dump(
+                    {
+                        "request_id": request["request_id"],
+                        "child_pid": os.getppid(),
+                        "child_start_time": psutil.Process(os.getppid()).create_time(),
+                    },
+                    output,
+                )
+                output.flush()
+                os.fsync(output.fileno())
+            if os.name == "posix":
+                directory = os.open(path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
         return 0, thread
     except (Refusal, OSError, KeyError, TypeError, ValueError, psutil.Error):
         return 1, ""
+
+
+def resolve_child_pin(session: str, engine: str, title: str = "") -> tuple[int, str]:
+    """Resolve one durable pin through its engine-specific validator."""
+    try:
+        _, _, path = state_paths(session)
+        if not path.exists():
+            return 3, ""
+        request = _object(path)
+        if request.get("engine", "c") != engine:
+            return 1, ""
+        if engine == "c":
+            return _claude_child_pin(session, title, request)
+        if engine == "cx":
+            return _codex_child_pin(session, request, path)
+    except (Refusal, OSError, KeyError, TypeError, ValueError):
+        pass
+    return 1, ""
+
+
+def child_pin(session: str, title: str) -> tuple[int, str]:
+    return resolve_child_pin(session, "c", title)
+
+
+def codex_child_pin(session: str) -> tuple[int, str]:
+    return resolve_child_pin(session, "cx")
 
 
 def observer_verdict(record: dict, command: list[str] | None) -> str:
@@ -3932,6 +4062,15 @@ def restart(
     try:
         settings = config.read_restart_config(config.load_config())
         commands = load_commands()
+        if target and re.fullmatch(r"[A-Za-z0-9_-]+", target):
+            try:
+                pending = _object(state_paths(target)[2])
+            except Refusal:
+                pending = {}
+            if pending.get("engine") == "cx" and pending.get("status") == "signalled":
+                recovered = _recover_codex_attempt(target, commands, settings, check=check)
+                if recovered is not None:
+                    return recovered
         try:
             record_path, record = resolve_target(target)
         except Refusal as exc:

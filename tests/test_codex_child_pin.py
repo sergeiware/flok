@@ -26,8 +26,17 @@ def world(tmp_path, monkeypatch):
         "engine": "cx",
         "session": "cx-example",
         "thread": THREAD,
+        "identity": {
+            "session": "cx-example",
+            "pane": "%42",
+            "thread": THREAD,
+            "generation": "gen",
+            "pid": 9,
+            "started_at": 1.0,
+        },
+        "publisher": {"publisher_id": "publisher-old", "version": "1.0.0"},
         "request_id": REQUEST,
-        "status": "acting",
+        "status": "signalled",
         "expires_at": 200.0,
         "owner_pid": 1,
         "owner_identity": {},
@@ -87,4 +96,41 @@ def test_old_process_not_proved_gone_is_fenced(world, monkeypatch):
         raise restart.Refusal("identity")
 
     monkeypatch.setattr(restart, "_clear_proof", refuse)
+    assert restart.codex_child_pin("cx-example") == (1, "")
+
+
+def test_actor_crash_before_relaunch_still_resumes_pinned_thread_once(world, monkeypatch):
+    request, path = world
+    request["status"] = "signalled"
+    path.write_text(json.dumps(request), encoding="utf-8")
+    monkeypatch.setattr(restart, "_same", lambda pid, _identity: pid == 7)
+
+    @contextlib.contextmanager
+    def free(_session):
+        yield lambda: None
+
+    monkeypatch.setattr(restart, "session_lock", free)
+    assert restart.codex_child_pin("cx-example") == (0, THREAD)
+    assert restart.codex_child_pin("cx-example") == (1, "")
+
+
+def test_verified_pin_never_returns_ordinary_fallback(world):
+    request, path = world
+    request.update(status="verified", result="restarted")
+    path.write_text(json.dumps(request), encoding="utf-8")
+    assert restart.codex_child_pin("cx-example") == (0, THREAD)
+    request["generation"] = "different"
+    path.write_text(json.dumps(request), encoding="utf-8")
+    assert restart.codex_child_pin("cx-example") == (1, "")
+
+
+def test_signalled_pin_refuses_a_changed_publisher_or_thread(world):
+    request, path = world
+    request["status"] = "signalled"
+    request["publisher"]["publisher_id"] = ""
+    path.write_text(json.dumps(request), encoding="utf-8")
+    assert restart.codex_child_pin("cx-example") == (1, "")
+    request["publisher"]["publisher_id"] = "publisher-old"
+    request["identity"]["thread"] = "33333333-3333-4333-8333-333333333333"
+    path.write_text(json.dumps(request), encoding="utf-8")
     assert restart.codex_child_pin("cx-example") == (1, "")
