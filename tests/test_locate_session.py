@@ -259,7 +259,9 @@ def test_given_json_when_located_then_one_object_carries_all_four_readings(fleet
     result = locate("cleo", "--json")
 
     payload = json.loads(result.output.strip().splitlines()[-1])
-    assert set(payload) == {"row", "local", "liveness", "reach"}
+    assert set(payload) == {"row", "local", "liveness", "reach", "freshness", "liveness_reading"}
+    assert payload["freshness"] == "fresh"
+    assert payload["liveness_reading"] == "live (via heartbeat)"
     assert payload["row"]["title"] == f"{STEM}-cleo"
     assert payload["local"] is None
     assert payload["liveness"] == _liveness_report("live")
@@ -278,6 +280,65 @@ def test_given_a_full_title_when_located_then_it_finds_the_same_row(fleet, tools
     _hold(fleet, "cleo", HOST)
 
     assert "cleo:" in locate(f"{STEM}-cleo").output
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_given_only_another_identitys_heartbeat_when_located_then_the_state_is_unknown(fleet, tools, as_json):
+    _hold(fleet, "cleo", OTHER_HOST)
+    tools.answers["fleet-liveness"] = _liveness_report("live", identity=f"{STEM}-dora@{OTHER_HOST}")
+
+    result = locate("cleo", *(["-j"] if as_json else []))
+
+    expected = f"unknown: fleet-liveness has no heartbeat record for {STEM}-cleo@{OTHER_HOST}"
+    if as_json:
+        assert json.loads(result.output.strip().splitlines()[-1])["liveness_reading"] == expected
+    else:
+        assert f"liveness   {expected}" in result.output
+
+
+def test_given_a_renamed_session_when_located_then_the_new_names_heartbeat_is_read(fleet, tools):
+    _hold(fleet, "cleo", OTHER_HOST)
+    old, new = f"{STEM}-cleo@{OTHER_HOST}", f"{STEM}-dora@{OTHER_HOST}"
+    report = _liveness_report("live", identity=new)
+    report["renamed"] = {"from": old, "to": new, "path": []}
+    tools.answers["fleet-liveness"] = report
+
+    assert "liveness   live (via heartbeat)" in locate("cleo").output
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [{"error": "private-detail"}, {"identities": [{"identity": f"{STEM}-cleo@{OTHER_HOST}", "x": "private-detail"}]}],
+)
+def test_given_a_failing_fleet_tool_when_located_then_its_raw_output_is_not_printed(fleet, tools, answer):
+    _hold(fleet, "cleo", OTHER_HOST)
+    tools.answers["fleet-liveness"] = answer
+    tools.answers["message-transports"] = {"error": "private-detail", "send": "private-detail"}
+
+    result = locate("cleo")
+
+    assert result.exit_code == 0
+    assert "liveness   unknown: " in result.output
+    assert "reach      unavailable" in result.output
+    assert "private-detail" not in result.output
+
+
+def test_given_an_unreachable_registry_when_located_as_json_then_the_answer_is_marked_stale(fleet, tools, monkeypatch):
+    _hold(fleet, "cleo", HOST)
+    original = fleet.registry.snapshot
+    original()
+
+    def snapshot(*, fetch=True):
+        if fetch:
+            raise reg.RegistryUnreachableError("offline")
+        return original(fetch=False)
+
+    monkeypatch.setattr(fleet.registry, "snapshot", snapshot)
+    monkeypatch.setattr("ai_cli.name_commands.open_registry", lambda: fleet.registry)
+
+    payload = json.loads(locate("cleo", "-j").output.strip().splitlines()[-1])
+
+    assert payload["freshness"] == "stale"
 
 
 # --- list-names and list-name-candidates ---------------------------------------------------------
