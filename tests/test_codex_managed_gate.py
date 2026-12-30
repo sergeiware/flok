@@ -1,6 +1,7 @@
 """Codex restart requires its own verified supervisor and launch metadata."""
 
 import json
+import shlex
 from types import SimpleNamespace
 
 import pytest
@@ -27,7 +28,7 @@ def world(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(restart.psutil, "Process", lambda _: agent)
     monkeypatch.setattr(restart.config, "get_xdg_state_home", lambda: tmp_path)
-    monkeypatch.setattr(restart, "_run", lambda _: f"cx-example\t%42\t789\tgen\t/bin/sh {script}")
+    monkeypatch.setattr(restart, "_run", lambda _: f"cx-example\t%42\t789\tgen\t/bin/sh {shlex.quote(str(script))}")
     monkeypatch.setattr(restart, "_script_source", lambda *_: "ai internal codex-restart-pin")
     monkeypatch.setattr(
         engine_command, "_engine_script_from_meta", lambda *_args, **_kwargs: "ai internal codex-restart-pin"

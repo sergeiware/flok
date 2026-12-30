@@ -9,11 +9,13 @@ from ai_cli.session_script import get_engine_script
 
 
 @pytest.mark.parametrize("engine", ["c", "cx"])
-def test_generated_supervisor_parses_and_contains_client_specific_pins(engine):
+def test_generated_supervisor_parses_and_contains_client_specific_pins(engine, tmp_path):
     script = get_engine_script(engine, "example", f"{engine}-example", f"{engine}-", "example")
+    script_path = tmp_path / "supervisor.sh"
+    script_path.write_text(script, encoding="utf-8")
     assert (
         subprocess.run(
-            [posix_shell.require_bash(), "-n"], input=script, text=True, capture_output=True, check=False
+            [posix_shell.require_bash(), "-n", str(script_path)], capture_output=True, check=False, timeout=30
         ).returncode
         == 0
     )
