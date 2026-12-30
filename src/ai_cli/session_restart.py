@@ -2115,6 +2115,73 @@ def managed_gate(record: dict, settings: dict, *, prepared: Managed | None = Non
         raise Refusal("supervisor-upgrade-required", "supervisor compatibility cannot be established") from exc
 
 
+def codex_managed_gate(identity: CodexRestartIdentity, settings: dict) -> Managed:
+    """Prove a Codex process belongs to a known, replaceable pane supervisor.
+
+    This deliberately does not interpret a Claude session record or transcript.
+    Discovery and publisher evidence alone do not prove the launch machinery.
+    """
+    from .session_launch.engine_command import _engine_script_from_meta
+
+    try:
+        agent = psutil.Process(identity.pid)
+        if agent.create_time() != identity.started_at or agent.status() == psutil.STATUS_ZOMBIE:
+            raise Refusal("identity", "Codex process birth changed or process exited")
+        if time.time() - identity.started_at < settings["min_uptime_seconds"]:
+            raise Refusal("uptime")
+        shown = (
+            _run(
+                tmux_binary.argv(
+                    "display-message",
+                    "-p",
+                    "-t",
+                    identity.pane,
+                    "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{@ai_cli_session_generation}\t#{pane_start_command}",
+                )
+            )
+            .strip()
+            .split("\t")
+        )
+        if len(shown) != 5 or shown[:2] != [identity.session, identity.pane] or shown[3] != identity.generation:
+            raise Refusal("identity", "Codex pane or generation changed")
+        supervisor = int(shown[2])
+        script = config.get_xdg_state_home() / "sessions" / f"{identity.session}.sh"
+        command = shlex.split(shown[4])
+        if not command or command[-1] != str(script):
+            raise Refusal("not-managed", "pane start command is not the stable session script")
+        parents = agent.parents()
+        if supervisor not in [parent.pid for parent in parents]:
+            raise Refusal("not-managed", "Codex is not owned by pane supervisor")
+        child = next((parent for parent in parents if parent.ppid() == supervisor), None)
+        if child is None or "--ai-cli-child-body" not in child.cmdline():
+            raise Refusal("supervisor-upgrade-required", "replaceable child unavailable")
+        metadata = _object(config.get_xdg_state_home() / f"session-meta-{identity.session}.json")
+        if metadata.get("engine") != "cx" or metadata.get("session") != identity.session:
+            raise Refusal("supervisor-upgrade-required", "Codex metadata identity differs")
+        expected = _engine_script_from_meta(metadata, expected_session=identity.session)
+        source = script.read_text(encoding="utf-8")
+        running = (_script_source(supervisor, script), _script_source(child.pid, script))
+        if not all(_compatible(text, expected) for text in (source, *running)):
+            raise Refusal("supervisor-upgrade-required", "unknown running supervisor or child program")
+        return Managed(
+            identity.session,
+            identity.pane,
+            identity.generation,
+            supervisor,
+            _identity(supervisor),
+            child.pid,
+            _identity(child.pid),
+            _identity(identity.pid),
+            script,
+            source,
+            metadata,
+        )
+    except Refusal:
+        raise
+    except (OSError, ValueError, KeyError, TypeError, psutil.Error, StopIteration, SystemError) as exc:
+        raise Refusal("supervisor-upgrade-required", "Codex supervisor compatibility cannot be established") from exc
+
+
 def boot_recipe_gate(record: dict) -> None:
     session, _ = _pane(record)
     try:
