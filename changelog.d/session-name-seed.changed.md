@@ -1,1 +1,0 @@
-- The default session-name pool includes more English first names and excludes common CLI terms.

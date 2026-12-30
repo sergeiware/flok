@@ -4,6 +4,21 @@ All notable changes to `flok` are documented in this file.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-30
+
+### Added
+
+- `ai sessions list` can show the machine host group from your own `[session_peers] command`, `[session_relaunch.publish] enabled = false` stops a host publishing to Git, and the new `ai sessions reconcile` corrects local session records. The background timer now runs it and is installed on every macOS and Linux host.
+
+### Changed
+
+- The default session-name pool includes more English first names and excludes common CLI terms.
+
+### Fixed
+
+- On Linux, `ai cdp start` no longer picks an X11 socket file that no server listens on when `DISPLAY` is unset.
+- `ai locate-session` no longer reports another session's heartbeat as the asked session's state, no longer prints a fleet tool's raw error output, and its `--json` answer adds `freshness` and `liveness_reading`.
+
 ## [0.10.0] - 2026-12-30
 
 - Initial clean public release of `flok` (`ai-cli-utils`).
