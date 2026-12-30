@@ -974,6 +974,7 @@ def main(argv: list[str] | None = None) -> int:
                 extra_args = codex_passthrough_args(raw[sep + 1 :])
                 raw = raw[:sep]
             start_fresh = None
+            expected_thread = None
             sandbox = False
             headless = False
             if len(raw) < 6 or raw[0] not in {"prepare", "launch"}:
@@ -985,6 +986,9 @@ def main(argv: list[str] | None = None) -> int:
                 tok = rest[idx]
                 if tok in {"-F", "--start-fresh"} and idx + 1 < len(rest):
                     start_fresh = rest[idx + 1]
+                    idx += 2
+                elif tok == "--expected-thread" and idx + 1 < len(rest) and expected_thread is None:
+                    expected_thread = rest[idx + 1]
                     idx += 2
                 elif tok in {"-s", "--sandbox"}:
                     sandbox = True
@@ -1019,6 +1023,7 @@ def main(argv: list[str] | None = None) -> int:
                 client_version=match[1] if match else "unknown",
                 start_fresh=start_fresh,
                 name=session_name,
+                expected_thread=expected_thread,
             )
             if args[0] == "launch":
                 os.environ.pop(ATTACHED_ENV, None)

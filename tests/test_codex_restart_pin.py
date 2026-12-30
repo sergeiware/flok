@@ -80,3 +80,17 @@ def test_pinned_restart_refuses_fallback_to_an_older_resumable_thread(confirmed_
             path, cwd, "cx-example", fresh=False, route="local-tmux", client_version="1.2.3", expected_thread=THREAD
         )
     assert writes == []
+
+
+def test_launch_argument_passes_the_pin_to_prepare(confirmed_slot, monkeypatch):
+    path, cwd, writes = confirmed_slot
+    monkeypatch.setattr(
+        codex_session.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout="codex-cli 1.2.3\n"),
+    )
+    result = codex_session.main(
+        ["prepare", str(path), str(cwd), "cx-example", "false", "local-tmux", "--expected-thread", OTHER]
+    )
+    assert result == 1
+    assert writes == []
