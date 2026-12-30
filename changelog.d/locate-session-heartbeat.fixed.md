@@ -1,0 +1,1 @@
+- `ai locate-session` no longer reports another session's heartbeat as the asked session's state, no longer prints a fleet tool's raw error output, and its `--json` answer adds `freshness` and `liveness_reading`.

@@ -47,7 +47,12 @@ class Located:
             "local": self.local,
             "liveness": self.liveness,
             "reach": self.reach,
+            "freshness": "stale" if self.stale_tip else "fresh",
+            "liveness_reading": None,
         }
+        if self.liveness is not None and self.row is not None:
+            target = f"{self.row.get('title') or self.row.get('token')}@{self.row.get('machine')}"
+            result["liveness_reading"] = liveness_reading(self.liveness, target)
         if self.t3 or self.notes:
             result.update(t3=self.t3, notes=self.notes)
         return result
@@ -193,18 +198,22 @@ def liveness_reading(liveness: dict, target: str) -> str:
     ``undetermined``), and ``rung`` is the channel that carried the heartbeat.
     """
     if "error" in liveness:
-        return f"unknown: {liveness['error']}"
+        return f"unknown: {liveness['error'] if liveness.get('timed_out') else f'{LIVENESS_TOOL} did not answer'}"
     records = liveness.get("identities")
     if isinstance(records, list):
         if not records:
             return f"unknown: {LIVENESS_TOOL} has no heartbeat record for {target}"
         dicts = [record for record in records if isinstance(record, dict)]
-        record = next((r for r in dicts if r.get("identity") == target), dicts[0] if dicts else {})
+        renamed = liveness.get("renamed")
+        names = {target, renamed.get("to") if isinstance(renamed, dict) else None} - {None}
+        record = next((r for r in dicts if r.get("identity") in names), None)
+        if record is None:
+            return f"unknown: {LIVENESS_TOOL} has no heartbeat record for {target}"
         word = record.get("status") or record.get("liveness")
         if isinstance(word, str) and word:
             rung = record.get("rung")
             return f"{word} (via {rung})" if isinstance(rung, str) and rung else word
-    return f"unknown: unreadable {LIVENESS_TOOL} record: {json.dumps(liveness)}"
+    return f"unknown: unreadable {LIVENESS_TOOL} record"
 
 
 def describe(located: Located) -> list[str]:
@@ -250,8 +259,9 @@ def _describe_terminal(located: Located) -> list[str]:
         lines.append(f"liveness   {liveness_reading(located.liveness, f'{title}@{machine}')}")
     if located.reach is not None:
         rung = located.reach.get("rung") or located.reach.get("transport") or located.reach.get("primary")
-        lines.append(f"reach      {rung or json.dumps(located.reach)}")
-        command = located.reach.get("send") or located.reach.get("command")
+        rung = None if "error" in located.reach else rung
+        lines.append(f"reach      {rung or 'unavailable'}")
+        command = (located.reach.get("send") or located.reach.get("command")) if rung else None
         if command:
             lines.append(f"send with  {command}")
     lines += [f"note       {note}" for note in located.notes]
