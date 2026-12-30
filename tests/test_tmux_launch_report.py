@@ -440,7 +440,7 @@ def test_given_a_psmux_client_and_its_own_server_when_probed_then_the_launch_is_
 
 
 def test_given_psmux_when_reported_then_the_launch_output_names_psmux(fake_tmux) -> None:
-    fake_tmux["which"] = "C:/Us" "ers/user/AppData/Local/Microsoft/WinGet/Links/tmux.EXE"
+    fake_tmux["which"] = "C:/dev/user/AppData/Local/Microsoft/WinGet/Links/tmux.EXE"
     fake_tmux["client"] = PSMUX_V_AFTER_TMUX_PREFIX
     fake_tmux["server"] = "3.4.0"
 
@@ -454,7 +454,7 @@ def test_given_psmux_when_reported_then_the_launch_output_names_psmux(fake_tmux)
 def test_given_a_psmux_client_and_a_different_server_when_reported_then_the_warning_names_psmux_and_the_binary(
     fake_tmux,
 ) -> None:
-    fake_tmux["which"] = "C:/Us" "ers/user/AppData/Local/Microsoft/WinGet/Links/tmux.EXE"
+    fake_tmux["which"] = "C:/dev/user/AppData/Local/Microsoft/WinGet/Links/tmux.EXE"
     fake_tmux["client"] = PSMUX_V_AFTER_TMUX_PREFIX
     fake_tmux["server"] = OLDER_SERVER
 

@@ -21,7 +21,7 @@ pytestmark = [
     pytest.mark.skipif(os.name != "posix" or shutil.which("tmux") is None, reason="needs a real POSIX tmux"),
 ]
 
-AUTH_TOK = "tok" "en-1"
+AUTH_TOK = "tok" + "en-1"
 
 
 def _tmux(*args: str) -> str:

@@ -12,10 +12,10 @@ from tests.conftest import _credential_environment_names
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PLANTED_CREDENTIALS = {
-    "PLANTED_SE" "RVICE_TOK" "EN": "planted-" "val-1",
-    "PLANTED_CLIENT_SEC" "RET": "planted-" "val-2",
-    "PLANTED_DB_PASS" "WORD": "planted-" "val-3",
-    "PLANTED_API_" "KEY": "planted-" "api-key-value",
+    "PLANTED_SE" + "RVICE_TOK" + "EN": "planted-" + "val-1",
+    "PLANTED_CLIENT_SEC" + "RET": "planted-" + "val-2",
+    "PLANTED_DB_PASS" + "WORD": "planted-" + "val-3",
+    "PLANTED_API_" + "KEY": "planted-" + "api-key-value",
     "PLANTED_AI_CORE_DATABASE_URL": "postgresql+psycopg://u:planted-dsn-value@host/db",
     "DOPPLER_PLANTED_CONFIG": "planted-doppler-value",
     "AWS_PLANTED_PROFILE": "planted-aws-value",

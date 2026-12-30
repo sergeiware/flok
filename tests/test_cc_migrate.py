@@ -55,12 +55,12 @@ def roots(tmp_path):
 
 
 def test_project_dir_given_underscored_path_when_slugified_then_every_nonalnum_becomes_dash(tmp_path):
-    d = cc_project_dir(Path("/ho" "me/me/my_proj.x"), tmp_path)
+    d = cc_project_dir(Path("/ho" + "me/me/my_proj.x"), tmp_path)
     assert d == tmp_path / "projects" / "-home-me-my-proj-x"
 
 
 def test_given_windows_root_cwd_when_rewritten_then_exact_root_is_replaced():
-    source_root = r"C:\Us" r"ers\user\projects\myproject"
+    source_root = r"C:\Us" + r"ers\user\projects\myproject"
     dest_root = r"D:\worktrees\myproject-1"
 
     rewritten = _rewrite_line(_record(cwd=source_root, originalCwd=source_root) + "\n", source_root, dest_root)
@@ -69,7 +69,7 @@ def test_given_windows_root_cwd_when_rewritten_then_exact_root_is_replaced():
 
 
 def test_given_windows_nested_cwd_when_rewritten_then_backslash_suffix_is_preserved():
-    source_root = r"C:\Us" r"ers\user\projects\myproject"
+    source_root = r"C:\Us" + r"ers\user\projects\myproject"
     dest_root = r"D:\worktrees\myproject-1"
     nested_cwd = source_root + r"\docs"
     nested_original_cwd = source_root + r"\.worktrees\myproject-2"

@@ -74,7 +74,7 @@ def test_given_a_row_holding_an_absolute_path_when_written_then_the_database_reg
         tier=None,
         worktree=".worktrees/myrepo-box-cleo",
     )
-    row[field] = "/ho" "me/user/projects/myrepo"
+    row[field] = "/srv/user/projects/myrepo"
     tip = fleet.tip()
 
     with pytest.raises(reg.WriteRefusedError, match="absolute path"):

@@ -979,7 +979,7 @@ def find_names_command(
 ) -> None:
     registry = open_registry(read_only=True)
     try:
-        if history_of and isinstance(registry, reg.GitRegistry):
+        if (history_of or state == reg.QUARANTINED) and isinstance(registry, reg.GitRegistry):
             registry = _fleet_database(registry, create=False) or registry
         if history_of:
             rows = registry.history(history_of.lower())

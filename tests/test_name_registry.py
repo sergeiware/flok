@@ -666,7 +666,7 @@ def test_given_rows_written_by_every_path_when_read_then_each_holds_its_kind_inv
     ("kind", "field", "value"),
     [
         ("session", "title", None),
-        ("session", "worktree", "/ho" "me/user/projects/myrepo/.worktrees/myrepo-box-ada"),
+        ("session", "worktree", "/srv/user/projects/myrepo/.worktrees/myrepo-box-ada"),
         ("spare", "title", "myrepo-box-ada"),
         ("spare", "source", "picked"),
         ("label", "name", "ada"),

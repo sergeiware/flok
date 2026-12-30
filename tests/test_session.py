@@ -557,11 +557,11 @@ class TestDetectRepoRoot:
         mock_result = MagicMock()
         mock_result.returncode = 0
         if os.name == "nt":
-            mock_result.stdout = "C:\\Us" "ers\\user\\projects\\myapp\\.git\n"
-            expected = Path("C:/Us" "ers/user/projects/myapp")
+            mock_result.stdout = "C:\\dev\\user\\projects\\myapp\\.git\n"
+            expected = Path("C:/dev/user/projects/myapp")
         else:
-            mock_result.stdout = "/ho" "me/user/projects/myapp/.git\n"
-            expected = Path("/ho" "me/user/projects/myapp")
+            mock_result.stdout = "/srv/user/projects/myapp/.git\n"
+            expected = Path("/srv/user/projects/myapp")
         with patch("subprocess.run", return_value=mock_result):
             result = detect_repo_root()
         assert result == expected
@@ -572,11 +572,11 @@ class TestDetectRepoRoot:
         mock_result.returncode = 0
         mock_result.stdout = "../../.git\n"
         cwd = (
-            Path("C:/Us" "ers/user/projects/myapp/.worktrees/session-1")
+            Path("C:/dev/user/projects/myapp/.worktrees/session-1")
             if os.name == "nt"
-            else Path("/ho" "me/user/projects/myapp/.worktrees/session-1")
+            else Path("/srv/user/projects/myapp/.worktrees/session-1")
         )
-        expected = Path("C:/Us" "ers/user/projects/myapp") if os.name == "nt" else Path("/ho" "me/user/projects/myapp")
+        expected = Path("C:/dev/user/projects/myapp") if os.name == "nt" else Path("/srv/user/projects/myapp")
         with patch("subprocess.run", return_value=mock_result):
             with patch("ai_cli.session.Path.cwd", return_value=cwd):
                 result = detect_repo_root()
@@ -1226,7 +1226,7 @@ class TestPrefixFromSessionName:
             ("g-r-myproj-1", "myproj"),
             ("something-else", ""),
             ("", ""),
-            ("c-tool-1", "ai-cli"),
+            ("c-tool-1", "tool"),
         ]
         wrong = [
             (name, _prefix_from_session_name(name))

@@ -14,12 +14,12 @@ IDENTITY = "alpha@host-one"
 
 
 def wrapper_argv(identity: str = IDENTITY, tail: str = " < /dev/null && pwd -P >| /tmp/claude-235b-cwd") -> list[str]:
-    command = f"source /ho" "me/u/.claude/shell-snapshots/snap.sh && eval '/ho" "me/u/.local/bin/inbox watch --session {identity}'{tail}"
+    command = f"source /srv/u/.claude/shell-snapshots/snap.sh && eval '/srv/u/.local/bin/inbox watch --session {identity}'{tail}"
     return ["/bin/bash", "-c", command]
 
 
 def watch_argv(identity: str = IDENTITY, subcommand: str = "watch") -> list[str]:
-    return ["/venv/bin/python", "-P", "/ho" "me/u/tools/scripts/inbox_cli.py", subcommand, "--session", identity]
+    return ["/venv/bin/python", "-P", "/srv/u/tools/scripts/inbox_cli.py", subcommand, "--session", identity]
 
 
 def process(pid: int, ppid: int, argv: list[str]) -> SimpleNamespace:

@@ -44,7 +44,7 @@ local_posix_shell = pytest.mark.skipif(
 DIAGNOSTIC = ".local/state/ai-cli-utils/transport-errors/refused.stderr"
 REFUSAL = (
     "[migrate] migrate: refusing to launch session-2: the migration session-1 -> session-2 is partial; "
-    "finish it with `ai migrate-session session-1 session-2 --finish -r /ho" "me/user/myproject`, then launch again"
+    "finish it with `ai migrate-session session-1 session-2 --finish -r /srv/user/myproject`, then launch again"
 )
 
 
@@ -101,7 +101,7 @@ def test_given_a_remote_refusal_after_minutes_over_mosh_when_the_session_ends_th
     err = capsys.readouterr().err
     assert code == 78
     assert "refusing to launch session-2" in err
-    assert "ai migrate-session session-1 session-2 --finish -r /ho" "me/user/myproject" in err
+    assert "ai migrate-session session-1 session-2 --finish -r /srv/user/myproject" in err
     assert not (tmp_path / "home" / DIAGNOSTIC).exists(), "the read removes the remote record"
 
 

@@ -40,9 +40,7 @@ def classify(manifest_path: Path = MANIFEST) -> list[str]:
         return []
     manifest = json.loads(manifest_path.read_text())
     classified = {p for name in CLASSES for p in manifest["paths"].get(name, [])}
-    added = sorted(
-        p for p in _new_paths() if p not in classified and p != str(manifest_path)
-    )
+    added = sorted(p for p in _new_paths() if p not in classified and p != str(manifest_path))
     if added:
         private = set(manifest["paths"]["private"]) | set(added)
         manifest["paths"]["private"] = sorted(private)

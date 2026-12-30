@@ -754,7 +754,7 @@ class TestCdpStartRealChromeBoundary:
     def test_given_stripped_display_env_when_real_chrome_launched_then_cdp_port_opens(self, monkeypatch, tmp_path):
         chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
         for candidate in (
-            "/ro" "ot/.local/share/chrome-for-testing",
+            "/ro" + "ot/.local/share/chrome-for-testing",
             str(Path.home() / ".local/share/chrome-for-testing"),
         ):
             if chrome:

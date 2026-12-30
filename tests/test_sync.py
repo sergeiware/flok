@@ -111,15 +111,15 @@ def test_get_local_prefix_consistent_with_home():
 
 def test_given_windows_jsonl_path_when_foreign_home_detected_then_preserves_drive_prefix(tmp_path):
     jsonl_path = tmp_path / "conversation.jsonl"
-    foreign_path = r"C:\Us" r"ers\foreign\projects\myproject"
-    local_home = r"D:\Us" r"ers\local"
+    foreign_path = r"C:\Us" + r"ers\foreign\projects\myproject"
+    local_home = r"D:\Us" + r"ers\local"
     jsonl_path.write_text(json.dumps({"cwd": foreign_path}) + "\n")
 
     with patch("pathlib.Path.home", return_value=Path(local_home)):
-        assert _detect_foreign_home(jsonl_path) == r"C:\Us" r"ers\foreign"
-        translated = translate_cwd_paths(jsonl_path.read_bytes(), r"C:\Us" r"ers\foreign")
+        assert _detect_foreign_home(jsonl_path) == r"C:\Us" + r"ers\foreign"
+        translated = translate_cwd_paths(jsonl_path.read_bytes(), r"C:\Us" + r"ers\foreign")
 
-    assert json.loads(translated)["cwd"] == r"D:\Us" r"ers\local\projects\myproject"
+    assert json.loads(translated)["cwd"] == r"D:\Us" + r"ers\local\projects\myproject"
 
 
 # ---------------------------------------------------------------------------
@@ -193,10 +193,12 @@ def test_translate_history_jsonl_when_foreign_paths_then_replaces(tmp_path, monk
 
     history_path = tmp_path / ".claude" / "history.jsonl"
     history_path.parent.mkdir()
-    darwin_home = "/Us" "ers/user"
+    darwin_home = "/Us" + "ers/user"
     history_path.write_text(
-        '{"project":"/Us' 'ers/user/projects/myproject","sessionId":"abc"}\n'
-        '{"project":"/Us' 'ers/user/projects/demo-app","sessionId":"def"}\n'
+        '{"project":"/Us'
+        'ers/user/projects/myproject","sessionId":"abc"}\n'
+        '{"project":"/Us'
+        'ers/user/projects/demo-app","sessionId":"def"}\n'
     )
 
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -232,7 +234,7 @@ def test_given_no_foreign_history_when_translated_then_nothing_is_counted(tmp_pa
     for name, home, detected in [
         ("no file", missing_home, None),
         ("local paths only", local_home, None),
-        ("detected home absent from the text", foreign_absent_home, "/Us" "ers/other"),
+        ("detected home absent from the text", foreign_absent_home, "/Us" + "ers/other"),
     ]:
         with patch("pathlib.Path.home", return_value=home):
             if detected is None:
@@ -254,9 +256,9 @@ def test_retranslate_project_jsonls_when_foreign_cwd_then_translates(tmp_path, c
     projects_dir = tmp_path / ".claude" / "projects"
     proj_dir = projects_dir / "-home-user-projects-mytools"
     proj_dir.mkdir(parents=True)
-    darwin_home = "/Us" "ers/user"
+    darwin_home = "/Us" + "ers/user"
     conv = proj_dir / "abc123.jsonl"
-    conv.write_text('{"type":"summary","cwd":"/Us' 'ers/user/projects/mytools"}\n{"type":"user","content":"hello"}\n')
+    conv.write_text('{"type":"summary","cwd":"/Us' + 'ers/user/projects/mytools"}\n{"type":"user","content":"hello"}\n')
 
     with patch("pathlib.Path.home", return_value=tmp_path):
         count = retranslate_project_jsonls(verbose=True)
@@ -276,10 +278,12 @@ def test_retranslate_project_jsonls_when_foreign_project_field_then_translates(t
     projects_dir = tmp_path / ".claude" / "projects"
     proj_dir = projects_dir / "-home-user-projects-myproject"
     proj_dir.mkdir(parents=True)
-    darwin_home = "/Us" "ers/user"
+    darwin_home = "/Us" + "ers/user"
     conv = proj_dir / "def456.jsonl"
     # File with no cwd field, only project field
-    conv.write_text('{"type":"session","project":"/Us' 'ers/user/projects/myproject"}\n{"type":"user","content":"hi"}\n')
+    conv.write_text(
+        '{"type":"session","project":"/Us' + 'ers/user/projects/myproject"}\n{"type":"user","content":"hi"}\n'
+    )
 
     with patch("pathlib.Path.home", return_value=tmp_path):
         count = retranslate_project_jsonls()
@@ -316,7 +320,11 @@ def test_given_nothing_foreign_when_retranslating_project_jsonls_then_nothing_is
 
 def test_given_transcripts_when_detecting_a_foreign_home_then_each_resolves_as_tabled(tmp_path):
     rows = [
-        ("project field fallback", '{"type":"session","project":"/Us' 'ers/someuser/projects/foo"}\n', "/Us" "ers/someuser"),
+        (
+            "project field fallback",
+            '{"type":"session","project":"/Us' + 'ers/someuser/projects/foo"}\n',
+            "/Us" + "ers/someuser",
+        ),
         (
             "foreign cwd",
             f'{{"type":"user","cwd":"{_FOREIGN_HOME}/projects/myproject/.worktrees/session-1"}}\n',
@@ -329,7 +337,11 @@ def test_given_transcripts_when_detecting_a_foreign_home_then_each_resolves_as_t
             None,
         ),
         ("no cwd", '{"type":"custom-title","customTitle":"session-1"}\n', None),
-        ("invalid line skipped", '{"cwd": invalid json}\n{"cwd": "/Us' 'ers/other/projects/x"}\n', "/Us" "ers/other"),
+        (
+            "invalid line skipped",
+            '{"cwd": invalid json}\n{"cwd": "/Us' + 'ers/other/projects/x"}\n',
+            "/Us" + "ers/other",
+        ),
     ]
     wrong = []
     for i, (name, text, expected) in enumerate(rows):
@@ -363,7 +375,7 @@ def test_given_two_files_when_hashed_then_the_hash_follows_the_content(tmp_path)
 # ---------------------------------------------------------------------------
 
 
-_FOREIGN_HOME = "/ho" "me/foreign-user"  # Fake path — must not match actual home on any test machine
+_FOREIGN_HOME = "/ho" + "me/foreign-user"  # Fake path — must not match actual home on any test machine
 
 
 def test_translate_cwd_paths_replaces_foreign_home():
@@ -376,8 +388,11 @@ def test_translate_cwd_paths_replaces_foreign_home():
 def test_given_foreign_transcript_when_rewritten_then_only_cwd_fields_use_local_projects_root(tmp_path):
     destination_root = tmp_path / "projects"
     content = (
-        b'{"cwd":"/ho' b'me/remote/projects/myproject/.worktrees/session-1","originalCwd":"/ho' b'me/remote/projects/myproject"}\n'
-        b'{"text":"keep /ho' b'me/remote/projects/myproject exactly as recorded"}\n'
+        b'{"cwd":"/ho'
+        b'me/remote/projects/myproject/.worktrees/session-1","originalCwd":"/ho'
+        b'me/remote/projects/myproject"}\n'
+        b'{"text":"keep /ho'
+        b'me/remote/projects/myproject exactly as recorded"}\n'
     )
 
     rewritten = rewrite_transcript_for_local_projects(content, destination_root)
@@ -385,7 +400,7 @@ def test_given_foreign_transcript_when_rewritten_then_only_cwd_fields_use_local_
 
     assert records[0]["cwd"] == f"{destination_root}/myproject/.worktrees/session-1"
     assert records[0]["originalCwd"] == f"{destination_root}/myproject"
-    assert records[1]["text"] == "keep /ho" "me/remote/projects/myproject exactly as recorded"
+    assert records[1]["text"] == "keep /ho" + "me/remote/projects/myproject exactly as recorded"
 
 
 def test_given_task_namespace_when_staged_and_applied_then_task_json_is_restored(tmp_path):
@@ -552,7 +567,7 @@ def test_given_local_and_staged_transcripts_when_compared_then_divergence_is_cla
 # ---------------------------------------------------------------------------
 
 
-def test_stage_project_files_when_mac_project_then_stages_to_bare_name(tmp_path):
+def test_stage_project_files_when_darwin_project_then_stages_to_bare_name(tmp_path):
     cc_projects_dir = tmp_path / "cc_projects"
     project_dir = cc_projects_dir / "-Users-user-projects-myproject"
     memory_dir = project_dir / "memory"
@@ -705,10 +720,10 @@ def test_stage_project_files_when_worktree_cc_dir_then_stages_with_bare_name(tmp
     stays in the bare name so the staging dir has the full worktree identifier.
     """
     cc_projects_dir = tmp_path / "cc_projects"
-    wt_dir = cc_projects_dir / "-home-user-projects-ai-cli-utils--worktrees-ai-cli-1"
+    wt_dir = cc_projects_dir / "-home-user-projects-ai-cli-utils--worktrees-tool-1"
     wt_dir.mkdir(parents=True)
     (wt_dir / "abc123.jsonl").write_text(
-        '{"cwd":"/ho' 'me/user/projects/ai-cli-utils/.worktrees/ai-cli-1","customTitle":"ai-cli-1"}\n'
+        '{"cwd":"/ho' + 'me/user/projects/ai-cli-utils/.worktrees/tool-1","customTitle":"tool-1"}\n'
     )
 
     staging_dir = tmp_path / "staging"
@@ -723,8 +738,8 @@ def test_stage_project_files_when_worktree_cc_dir_then_stages_with_bare_name(tmp
         dry_run=False,
     )
 
-    assert "ai-cli-utils--worktrees-ai-cli-1" in result["project_names"]
-    staged = staging_dir / "ai-cli-utils--worktrees-ai-cli-1" / "abc123.jsonl"
+    assert "ai-cli-utils--worktrees-tool-1" in result["project_names"]
+    staged = staging_dir / "ai-cli-utils--worktrees-tool-1" / "abc123.jsonl"
     assert staged.exists()
 
 
@@ -1188,7 +1203,7 @@ def test_git_commit_staged_commit_message_contains_metadata(tmp_path):
     (staging_dir / "myproject" / "memory").mkdir(parents=True)
     (staging_dir / "myproject" / "memory" / "user_profile.md").write_text("# Profile")
     (staging_dir / "demo-app" / "memory").mkdir(parents=True)
-    (staging_dir / "demo-app" / "memory" / "MEMORY.md").write_text("# Aurion")
+    (staging_dir / "demo-app" / "memory" / "MEMORY.md").write_text("# DemoApp")
 
     committed = git_commit_staged(
         staging_dir=staging_dir,
@@ -1453,7 +1468,7 @@ def test_given_explicit_file_remote_url_when_get_source_machine_then_returns_ser
     config = {
         "sync": {
             "remote_host": "user@host.example.com",
-            "remote_url": "file:///ho" "me/user/.claude-sync-staging.git",
+            "remote_url": "file:///srv/user/.claude-sync-staging.git",
         },
         "remote": {},
     }
@@ -1468,9 +1483,9 @@ def test_given_explicit_file_remote_url_when_get_source_machine_then_returns_ser
 
 def test_given_remote_hosts_when_deriving_the_bare_url_then_home_follows_the_user():
     rows = [
-        ("user@server.com", "ssh://user@server.com/ho" "me/user/.claude-sync-staging.git"),
-        ("root@server.com", "ssh://root@server.com/ro" "ot/.claude-sync-staging.git"),
-        ("server.com", "ssh://server.com/ro" "ot/.claude-sync-staging.git"),
+        ("user@server.com", "ssh://user@server.com/home/user/.claude-sync-staging.git"),
+        ("root@server.com", "ssh://root@server.com/root/.claude-sync-staging.git"),
+        ("server.com", "ssh://server.com/root/.claude-sync-staging.git"),
     ]
     wrong = [(host, _default_remote_bare_url(host)) for host, url in rows if _default_remote_bare_url(host) != url]
     assert wrong == []
@@ -1544,7 +1559,7 @@ def test_given_linux_client_with_remote_host_when_load_sync_config_then_uses_ssh
     }
     with patch("ai_cli.config.load_config", return_value=config), patch("sys.platform", "linux"):
         cfg = load_sync_config()
-    assert cfg.remote_url == "ssh://user@host.example.com/ho" "me/user/.claude-sync-staging.git"
+    assert cfg.remote_url == "ssh://user@host.example.com/home/user/.claude-sync-staging.git"
     assert cfg.source_machine == "client"
 
 
@@ -1565,12 +1580,12 @@ def test_given_server_with_local_bare_repo_and_no_remote_when_load_sync_config_t
 
 def test_given_explicit_file_url_with_remote_when_load_sync_config_then_server_keeps_file_url():
     config = {
-        "sync": {"remote_url": "file:///ho" "me/user/.claude-sync-staging.git"},
+        "sync": {"remote_url": "file:///srv/user/.claude-sync-staging.git"},
         "remote": {"host": "peer.example.com", "user": "dev"},
     }
     with patch("ai_cli.config.load_config", return_value=config), patch("sys.platform", "darwin"):
         cfg = load_sync_config()
-    assert cfg.remote_url == "file:///ho" "me/user/.claude-sync-staging.git"
+    assert cfg.remote_url == "file:///srv/user/.claude-sync-staging.git"
     assert cfg.source_machine == "server"
 
 
@@ -1675,7 +1690,11 @@ def test_init_staging_repo_when_remote_host_switches_then_retargets_origin(tmp_p
 
 def test_given_history_files_when_detecting_a_foreign_home_then_each_resolves_as_tabled(tmp_path):
     rows = [
-        ("foreign", b'{"project":"/Us' b'ers/otheruser/projects/myapp","sessionId":"abc"}\n', "/Us" "ers/otheruser"),
+        (
+            "foreign",
+            b'{"project":"/Us' + b'ers/otheruser/projects/myapp","sessionId":"abc"}\n',
+            "/Us" + "ers/otheruser",
+        ),
         (
             "local",
             json.dumps({"project": str(tmp_path / "projects" / "myapp"), "sessionId": "abc"}).encode() + b"\n",
@@ -1694,7 +1713,7 @@ def test_given_history_files_when_detecting_a_foreign_home_then_each_resolves_as
         if got != expected:
             wrong.append((name, got))
     unreadable = tmp_path / "unreadable.jsonl"
-    unreadable.write_bytes(b'{"project":"/ho' b'me/remote/projects/x"}')
+    unreadable.write_bytes(b'{"project":"/ho' + b'me/remote/projects/x"}')
     with patch("pathlib.Path.open", side_effect=OSError("permission denied")):
         if _detect_foreign_home_in_history(unreadable) is not None:
             wrong.append(("unreadable", "not None"))
@@ -2154,7 +2173,7 @@ def test_detect_jsonl_divergence_when_foreign_cwd_then_translates_and_matches(tm
     local_root.mkdir()
     local = local_root / "local.jsonl"
     staging = local_root / "staging.jsonl"
-    staging_content = b'{"cwd":"/Us' b'ers/foreign/projects/test"}\n'
+    staging_content = b'{"cwd":"/Us' + b'ers/foreign/projects/test"}\n'
     local.write_bytes(rewrite_transcript_for_local_projects(staging_content, local_root))
     staging.write_bytes(staging_content)
 
@@ -2176,8 +2195,10 @@ def test_detect_jsonl_divergence_when_message_content_mentions_a_path_then_not_f
     staging = local_root / "staging.jsonl"
 
     staging_content = (
-        b'{"cwd":"/Us' b'ers/foreign/projects/ai-cli-utils",'
-        b'"message":{"content":"Read /Us' b'ers/foreign/projects/ai-cli-utils/src/ai_cli/sync.py"}}\n'
+        b'{"cwd":"/Us'
+        b'ers/foreign/projects/ai-cli-utils",'
+        b'"message":{"content":"Read /Us'
+        b'ers/foreign/projects/ai-cli-utils/src/ai_cli/sync.py"}}\n'
     )
     local.write_bytes(rewrite_transcript_for_local_projects(staging_content, local_root))
     staging.write_bytes(staging_content)
@@ -2186,7 +2207,7 @@ def test_detect_jsonl_divergence_when_message_content_mentions_a_path_then_not_f
 
     assert result == "identical"
     # The message content itself must survive untouched -- only cwd/originalCwd move.
-    assert b"/Us" b"ers/foreign/projects/ai-cli-utils/src/ai_cli/sync.py" in local.read_bytes()
+    assert b"/Us" + b"ers/foreign/projects/ai-cli-utils/src/ai_cli/sync.py" in local.read_bytes()
 
 
 def test_init_staging_repo_when_remote_not_set_then_adds_remote(tmp_path):
@@ -2269,7 +2290,7 @@ def test_given_history_with_nothing_to_replicate_when_replicating_then_no_entry_
 
     cases = [
         ("no-history", None, lambda p: None),
-        ("blank-and-empty-lines", '\n{}\n{"project": "/ho' 'me/u/projects/app"}\n\n', lambda p: (p / "app").mkdir()),
+        ("blank-and-empty-lines", '\n{}\n{"project": "/ho' + 'me/u/projects/app"}\n\n', lambda p: (p / "app").mkdir()),
         ("bad-json", '"project":bad json\n', lambda p: None),
         ("project-missing", history("myapp"), lambda p: None),
         ("no-worktrees-dir", history("myapp"), lambda p: (p / "myapp").mkdir()),
@@ -2322,7 +2343,7 @@ def test_replicate_history_to_worktrees_when_worktrees_exist_then_adds_entries(t
 def test_given_windows_history_path_when_replicating_then_writes_worktree_entry(tmp_path):
     history = tmp_path / ".claude" / "history.jsonl"
     history.parent.mkdir(parents=True)
-    history.write_text(json.dumps({"project": r"C:\Us" r"ers\user\projects\myapp", "sessionId": "s1"}) + "\n")
+    history.write_text(json.dumps({"project": r"C:\Us" + r"ers\user\projects\myapp", "sessionId": "s1"}) + "\n")
 
     projects_base = tmp_path / "projects"
     worktree = projects_base / "myapp" / ".worktrees" / "wt-1"
@@ -2445,7 +2466,7 @@ def test_given_cc_dirs_with_nothing_to_replicate_when_replicating_to_worktrees_t
     project_with_worktree(projects)
     unreadable = cc / f"{_SERVER_PREFIX}myapp" / "abc123.jsonl"
     unreadable.parent.mkdir(parents=True)
-    unreadable.write_text('{"cwd":"/ho' 'me/user/projects/myapp"}')
+    unreadable.write_text('{"cwd":"/ho' + 'me/user/projects/myapp"}')
     unreadable.chmod(0o000)
     try:
         with patch("ai_cli.config._get_projects_dir", return_value=projects):

@@ -881,7 +881,7 @@ class TestCmdPs:
         """When mullvad reports Connected and vpn_host is configured, cmd_ps must SSH to vpn_host."""
         config = {
             "remote": {
-                "host": "100.64." "0.1",
+                "host": "100.64." + "0.1",
                 "vpn_host": "192.0.2.1",
                 "user": "user",
             }

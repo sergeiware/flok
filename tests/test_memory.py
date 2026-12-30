@@ -7,7 +7,7 @@ from watchdog.events import FileCreatedEvent, FileModifiedEvent
 
 from ai_cli.memory import MemoryFileHandler, _find_memory_dirs
 
-_MEMORY_MD = "/ho" "me/user/.claude/projects/abc/memory/MEMORY.md"
+_MEMORY_MD = "/srv/user/.claude/projects/abc/memory/MEMORY.md"
 
 
 def _handler(started: list, settled: list) -> MemoryFileHandler:
@@ -18,7 +18,7 @@ class TestMemoryFileHandler:
     def test_given_file_events_when_handled_then_only_a_modified_memory_md_starts_a_dream(self):
         rows = [
             (FileModifiedEvent(_MEMORY_MD), True),
-            (FileModifiedEvent("/ho" "me/user/.claude/projects/abc/config.json"), False),
+            (FileModifiedEvent("/srv/user/.claude/projects/abc/config.json"), False),
             (FileCreatedEvent(_MEMORY_MD), False),
         ]
         got = []

@@ -122,7 +122,7 @@ def test_given_hung_bridge_when_readiness_timeout_elapses_then_terminates_and_re
 def test_given_early_exiting_bridge_when_awaiting_ready_then_fails_fast_with_exit_code_and_redacted_hint():
     script = (
         "import sys; "
-        'print(\'RuntimeError: bad token {"sec" "ret": "top-secret-value"}\', file=sys.stderr, flush=True); '
+        'print(\'RuntimeError: bad token {"sec" + "ret": "top-secret-value"}\', file=sys.stderr, flush=True); '
         "sys.exit(42)"
     )
     with tempfile.TemporaryFile(mode="w+b") as err_file:

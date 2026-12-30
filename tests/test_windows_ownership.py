@@ -9,18 +9,18 @@ import pytest
 from ai_cli import windows_ownership
 
 GIT_REFUSAL = """fatal: detected dubious ownership in repository at 'C:/Us" "ers/user/projects/myproject'
-'C:/Us' 'ers/user/projects/myproject' is owned by:
+'C:/dev/projects/myproject' is owned by:
 \tBUILTIN/Administrators (S-1-5-32-544)
 but the current user is:
 \tEXAMPLE/user (S-1-5-21-1)
 To add an exception for this directory, call:
 
-\tgit config --global --add safe.directory C:/Us' 'ers/user/projects/myproject
+\tgit config --global --add safe.directory C:/dev/projects/myproject
 """
 
 
 def test_given_git_refuses_for_dubious_ownership_when_parsed_then_the_named_path_is_returned():
-    assert windows_ownership.refused_paths(GIT_REFUSAL) == [Path("C:/Us" "ers/user/projects/myproject")]
+    assert windows_ownership.refused_paths(GIT_REFUSAL) == [Path("C:/dev/projects/myproject")]
 
 
 def test_given_another_git_error_when_parsed_then_no_path_is_returned():
@@ -67,7 +67,7 @@ def test_given_a_repository_git_accepts_when_repair_runs_then_nothing_is_touched
 @pytest.mark.skipif(sys.platform != "win32", reason="the repair only exists on Windows")
 def test_given_git_refuses_a_path_outside_the_profile_when_repair_runs_then_it_is_left_alone(monkeypatch, tmp_path):
     outside = "C:/ProgramData/myproject"
-    refusal = GIT_REFUSAL.replace("C:/Us" "ers/user/projects/myproject", outside)
+    refusal = GIT_REFUSAL.replace("C:/dev/user/projects/myproject", outside)
     calls = []
 
     def fake_run(argv, **kwargs):

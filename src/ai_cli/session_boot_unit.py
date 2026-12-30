@@ -123,7 +123,9 @@ def manage(action: str, *, on_boot: bool | None = None, dry_run: bool = False, r
     is_darwin = sys.platform == "darwin"
     domain = f"gui/{os.getuid()}" if is_darwin else ""
     identity = f"{domain}/{LABEL}" if is_darwin else f"{UNIT}.service"
-    probe = ["launchctl", "print", identity] if is_darwin else ["systemctl", "--user", "is-enabled", "--quiet", identity]
+    probe = (
+        ["launchctl", "print", identity] if is_darwin else ["systemctl", "--user", "is-enabled", "--quiet", identity]
+    )
     disable = ["launchctl", "bootout", identity] if is_darwin else ["systemctl", "--user", "disable", identity]
     enable = ["launchctl", "enable", identity] if is_darwin else ["systemctl", "--user", "enable", identity]
     bootstrap = ["launchctl", "bootstrap", domain, str(target)]

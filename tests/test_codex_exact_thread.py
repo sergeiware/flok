@@ -60,7 +60,7 @@ def collision(tmp_path, monkeypatch):
                 "result": "confirmed",
                 "resumable": {"thread_id": THREAD, "rollout_path": str(next(rollouts.glob(f"*{THREAD}.jsonl")))},
                 "in_flight": {
-                    "to" "ken": "fixture-token",
+                    "to" + "ken": "fixture-token",
                     "writer": {
                         "pid": 99999999,
                         "backend": "procfs" if sys.platform == "linux" else "psutil",

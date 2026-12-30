@@ -244,7 +244,7 @@ class TestEnsureZsh:
         repair = LoaderRepair(
             repaired=True,
             missing=("libncursesw.so.6",),
-            added_dirs=("/ho" "me/user/.local/share/x/lib",),
+            added_dirs=("/srv/user/.local/share/x/lib",),
             variable="LD_LIBRARY_PATH",
         )
         with (

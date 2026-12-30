@@ -109,7 +109,7 @@ class TestTheOriginalMistakeIsCaught:
         route to the desktop that the stub has to shadow as well."""
         with patch.object(notifications.sys, "platform", "win32"):
             result = notifications._send_os_notification(
-                "title", "body", url="https://example.com", **{"app_" "id": "Example.App"}
+                "title", "body", url="https://example.com", app_id=("Example." + "App")
             )
 
         assert result.success is False, "the swallowed failure is the stub's refusal"

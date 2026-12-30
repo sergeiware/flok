@@ -99,10 +99,10 @@ class TestConfiguredCommand:
     def test_given_a_command_whose_program_starts_with_a_tilde_when_notifying_then_it_runs_from_the_home_dir(
         self, spawns
     ):
-        with patch("os.path.expanduser", side_effect=lambda path: path.replace("~", "/ho" "me/user", 1)):
+        with patch("os.path.expanduser", side_effect=lambda path: path.replace("~", "/srv/user", 1)):
             _notify("linux", {"command": ["~/bin/my-notifier", "{feature}"]})
 
-        assert spawns.argv == [[str(Path("/ho" "me/user/bin/my-notifier")), "general", "Title", "Body"]]
+        assert spawns.argv == [[str(Path("/srv/user/bin/my-notifier")), "general", "Title", "Body"]]
 
     @pytest.mark.parametrize(("platform", "program"), [("darwin", "osascript"), ("linux", "notify-send")])
     def test_given_no_command_when_notifying_then_the_native_banner_fires_as_before(self, spawns, platform, program):

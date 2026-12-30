@@ -217,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Validate fleet front-end PWA, iOS Safari, and favicon contracts."
     )
-    parser.add_argument("--repo", type=Path, default=Path("."))
+    parser.add_argument("--repo", type=Path, default=Path())
     parser.add_argument("--check-dist", action="store_true")
     args = parser.parse_args(argv)
 

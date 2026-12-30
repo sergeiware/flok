@@ -34,7 +34,7 @@ def test_codex_headless_shell_environment_forwards_bash_env() -> None:
         {
             "BASH_ENV": "/opt/hooks/join.sh",
             "AI_TOOL_CGROUP": "/sys/fs/cgroup/demo/tool-commands",
-            "API_K" "EY": "must-not-forward",
+            "API_K" + "EY": "must-not-forward",
         }
     )
 

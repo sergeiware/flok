@@ -351,9 +351,9 @@ class TestSshTunnel:
                 [*base, "-p", "22", "user@192.0.2.20"],
             ),
             (
-                {"host": "192.0.2.1", "user": "user", "port": 22, "identity_file": "/ho" "me/user/.ssh/id_rsa"},
+                {"host": "192.0.2.1", "user": "user", "port": 22, "identity_file": "/srv/user/.ssh/id_rsa"},
                 False,
-                [*base, "-i", "/ho" "me/user/.ssh/id_rsa", "-p", "22", "user@192.0.2.1"],
+                [*base, "-i", "/srv/user/.ssh/id_rsa", "-p", "22", "user@192.0.2.1"],
             ),
         ]
         monkeypatch.setenv("AI_HOST", "example-host")

@@ -252,7 +252,9 @@ def pane(root, daemon):
 
 @posix_only
 def test_new_session_starts_a_named_thread_with_its_policy_and_confirms_the_exact_id(daemon, pane):
-    session = pane(args=("-m", "some-model", "-c", 'model_reasoning_effort="low"'), env={"AI_X_" "TOK" "EN": "hid" "den"})
+    session = pane(
+        args=("-m", "some-model", "-c", 'model_reasoning_effort="low"'), env={"AI_X_" + "TOK" + "EN": "hid" + "den"}
+    )
     session.shows("runs in the shared daemon")
 
     (started,) = daemon.sent("thread/start")
@@ -528,7 +530,7 @@ def test_variables_that_may_hold_a_secret_or_guard_the_launch_stay_out_of_the_th
         "AI_JWT": "x",
         "AI_CLI_RUN_GENERATION": "x",
         "BEADS_DATABASE_URL": "mysql://{}:{}@host/db".format("user", "word"),
-        "HOME": "/ho" "me/user",
+        "HOME": "/srv/user",
     }
     assert codex_headless.shell_environment(kept | dropped) == kept
 

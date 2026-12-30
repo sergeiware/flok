@@ -43,7 +43,7 @@ def _make_assistant_entry(
     output_tokens=200,
     version="2.1.0",
     git_branch="main",
-    cwd="/ho" "me/user/myproject",
+    cwd="/ho" + "me/user/myproject",
 ) -> dict:
     return {
         "type": "assistant",
@@ -115,7 +115,7 @@ def test_given_timestamps_when_parsed_then_each_is_utc_aware_or_none():
 
 
 def test_given_project_dir_names_when_decoded_then_only_dash_encoded_ones_become_paths():
-    rows = [("-Users-user-projects-myapp", "/Us" "ers/user/projects/myapp"), ("myproject", "myproject")]
+    rows = [("-Users-user-projects-myapp", "/Us" + "ers/user/projects/myapp"), ("myproject", "myproject")]
     assert [(name, _decode_project_path(name)) for name, _ in rows] == rows
 
 
@@ -198,8 +198,8 @@ def test_given_sessions_a_memory_file_and_a_cursor_when_scanned_then_only_new_as
         events, new_cursor = scan_new_events(claude_dir=projects_dir, cursor=cursor)
 
     assert [(e.id, e.session_id, e.machine, e.project_path) for e in events] == [
-        ("new", "sess-a", "mymachine", "/Us" "ers/user/myapp"),
-        ("b1", "sess-b", "mymachine", "/Us" "ers/user/myapp"),
+        ("new", "sess-a", "mymachine", "/Us" + "ers/user/myapp"),
+        ("b1", "sess-b", "mymachine", "/Us" + "ers/user/myapp"),
     ]
     assert new_cursor == {"sess-a": "2026-04-17T11:00:00+00:00", "sess-b": "2026-04-17T10:30:00+00:00"}
 
@@ -262,7 +262,7 @@ def test_given_plaintext_or_userinfo_url_when_pushing_then_request_is_not_constr
 
 class TestScanAndPush:
     _CONFIG_MISSING: ClassVar[dict] = {"usage_api": {}}
-    _CONFIG_OK: ClassVar[dict] = {"usage_api": {"api_url": "https://example.com", "api" "_key": "ua-api-key"}}
+    _CONFIG_OK: ClassVar[dict] = {"usage_api": {"api_url": "https://example.com", "api" + "_key": "ua-api-key"}}
 
     def test_scan_and_push_when_config_missing_then_error_names_the_section_read(self):
         """The error must name the section the code actually reads.

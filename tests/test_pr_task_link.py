@@ -224,9 +224,11 @@ def test_given_the_repo_config_when_read_then_the_task_gate_and_pre_push_hook_ar
 
 
 def test_given_a_hyphenated_task_prefix_when_branch_and_link_run_then_the_task_resolves(tmp_path: Path) -> None:
-    live_prefix = pr_task_link._prefix_from_yaml(REPO_ROOT)
-    assert live_prefix is not None
-    assert "-" in live_prefix
+    sample_repo = tmp_path / "sample-repo"
+    (sample_repo / ".beads").mkdir(parents=True)
+    (sample_repo / ".beads" / "config.yaml").write_text('issue-prefix: "DEMO-TOOL"\n', encoding="utf-8")
+    live_prefix = pr_task_link._prefix_from_yaml(sample_repo)
+    assert live_prefix == "DEMO-TOOL"
 
     live_store = FakeStore(tmp_path, prefix=live_prefix)
     issue_id = f"{live_prefix}-aaa111"
