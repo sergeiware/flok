@@ -1,5 +1,7 @@
 """Codex restart discovery does not relax the existing safety gates."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from ai_cli import live_sessions, session_registry, session_restart
@@ -59,3 +61,16 @@ def test_unavailable_census_does_not_claim_a_target(monkeypatch):
         session_restart.resolve_target("example")
     assert failure.value.reason == "target"
     assert failure.value.detail == "0 candidates"
+
+
+def test_claude_target_uses_existing_resolution_without_codex_probe(monkeypatch, tmp_path):
+    record = {"name": "claude-example", "sessionId": "conversation", "tmux": "c-example:@1.%42", "pid": 123}
+    path = tmp_path / "record.json"
+    monkeypatch.setattr(session_restart, "records", lambda: [(path, record)])
+    monkeypatch.setattr(session_restart, "probe_for", lambda: SimpleNamespace(has_ended=lambda _pid: False))
+
+    def unexpected(_target):
+        pytest.fail("Codex discovery must not run for an existing Claude target")
+
+    monkeypatch.setattr(session_restart, "_codex_candidates", unexpected)
+    assert session_restart.resolve_target("claude-example") == (path, record)

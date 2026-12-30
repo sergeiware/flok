@@ -22,6 +22,15 @@ def answer(target, **overrides):
         "thread_state": "idle",
         "composer_state": "empty",
         "observed_at": 100.0,
+        "publisher": {
+            "id": "publisher-1",
+            "thread": target.thread,
+            "generation": target.generation,
+            "writer_pid": target.pid,
+            "alive": True,
+            "lease_until": 110.0,
+            "version": "1.2.3",
+        },
     } | overrides
 
 
@@ -51,10 +60,30 @@ def test_matching_fresh_idle_and_empty_answer_is_accepted(monkeypatch, identity)
         {"observed_at": 102.0},
         {"observed_at": True},
         {"identity": {}},
+        {"publisher": None},
+        {"publisher": {"id": "publisher-1", "lease_until": 99.0}},
     ],
 )
 def test_unproved_or_wrong_answer_is_refused(monkeypatch, identity, overrides):
     assert run_probe(monkeypatch, identity, answer(identity, **overrides)) is False
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("id", ""),
+        ("thread", "other"),
+        ("generation", "other"),
+        ("writer_pid", 124),
+        ("alive", False),
+        ("lease_until", 100.0),
+        ("version", ""),
+    ],
+)
+def test_unproved_publisher_is_refused(monkeypatch, identity, field, value):
+    evidence = answer(identity)
+    evidence["publisher"][field] = value
+    assert run_probe(monkeypatch, identity, evidence) is False
 
 
 def test_missing_or_timed_out_command_is_refused(monkeypatch, identity):
@@ -85,7 +114,33 @@ def test_host_proof_runs_before_and_inside_lock_and_at_final_recheck(monkeypatch
 
     monkeypatch.setattr(restart, "session_lock", hold)
     monkeypatch.setattr(restart, "codex_restart_identity", lambda _name: identity)
-    monkeypatch.setattr(restart, "codex_host_idle", lambda _command, _identity: observations.append(bool(held)) or True)
+    monkeypatch.setattr(
+        restart,
+        "codex_host_evidence",
+        lambda _command, _identity: (
+            observations.append(bool(held)) or restart.CodexPublisherEvidence("publisher-1", "1.2.3")
+        ),
+    )
     with restart.codex_host_fence(identity, ["probe"]) as recheck:
         recheck()
     assert observations == [False, True, True]
+
+
+def test_publisher_replacement_before_action_is_refused(monkeypatch, identity):
+    @contextmanager
+    def hold(_name):
+        yield lambda: None
+
+    readings = iter(
+        [
+            restart.CodexPublisherEvidence("publisher-1", "1.2.3"),
+            restart.CodexPublisherEvidence("publisher-1", "1.2.3"),
+            restart.CodexPublisherEvidence("publisher-2", "1.2.3"),
+        ]
+    )
+    monkeypatch.setattr(restart, "session_lock", hold)
+    monkeypatch.setattr(restart, "codex_restart_identity", lambda _name: identity)
+    monkeypatch.setattr(restart, "codex_host_evidence", lambda *_args: next(readings))
+    with restart.codex_host_fence(identity, ["probe"]) as recheck:
+        with pytest.raises(restart.Refusal):
+            recheck()

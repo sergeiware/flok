@@ -244,10 +244,34 @@ class CodexRestartIdentity:
     started_at: float
 
 
-def codex_host_idle(command: list[str], identity: CodexRestartIdentity) -> bool:
-    """Accept only fresh, identity-bound idle and empty-composer evidence."""
+@dataclass(frozen=True)
+class CodexPublisherEvidence:
+    publisher_id: str
+    version: str
+
+
+def codex_replacement_proved(
+    old: CodexRestartIdentity,
+    old_publisher: CodexPublisherEvidence,
+    new: CodexRestartIdentity,
+    new_publisher: CodexPublisherEvidence,
+    expected_version: str,
+) -> bool:
+    """The new identity and publisher must continue this thread on the requested version."""
+    return (
+        bool(expected_version)
+        and (new.session, new.pane, new.thread) == (old.session, old.pane, old.thread)
+        and (new.pid, new.started_at) != (old.pid, old.started_at)
+        and bool(new_publisher.publisher_id)
+        and new_publisher.publisher_id != old_publisher.publisher_id
+        and new_publisher.version == expected_version
+    )
+
+
+def codex_host_evidence(command: list[str], identity: CodexRestartIdentity) -> CodexPublisherEvidence | None:
+    """Accept only fresh, identity-bound idle, composer and publisher evidence."""
     if not command:
-        return False
+        return None
     fields = asdict(identity)
     argv = [*command]
     for name, value in fields.items():
@@ -255,16 +279,39 @@ def codex_host_idle(command: list[str], identity: CodexRestartIdentity) -> bool:
     try:
         result = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=3)
         if result.returncode or len(result.stdout) > 65536:
-            return False
+            return None
         evidence = json.loads(result.stdout)
         if not isinstance(evidence, dict) or evidence.get("identity") != fields:
-            return False
+            return None
         observed = evidence.get("observed_at")
-        if not _number(observed) or not -0.5 <= time.time() - observed <= 5:
-            return False
-        return evidence.get("thread_state") == "idle" and evidence.get("composer_state") == "empty"
+        now = time.time()
+        if not _number(observed) or not -0.5 <= now - observed <= 5:
+            return None
+        publisher = evidence.get("publisher")
+        if (
+            evidence.get("thread_state") != "idle"
+            or evidence.get("composer_state") != "empty"
+            or not isinstance(publisher, dict)
+            or not isinstance(publisher.get("id"), str)
+            or not publisher["id"]
+            or publisher.get("thread") != identity.thread
+            or publisher.get("generation") != identity.generation
+            or type(publisher.get("writer_pid")) is not int
+            or publisher["writer_pid"] != identity.pid
+            or publisher.get("alive") is not True
+            or not _number(publisher.get("lease_until"))
+            or publisher["lease_until"] <= now
+            or not isinstance(publisher.get("version"), str)
+            or not publisher["version"]
+        ):
+            return None
+        return CodexPublisherEvidence(publisher["id"], publisher["version"])
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
-        return False
+        return None
+
+
+def codex_host_idle(command: list[str], identity: CodexRestartIdentity) -> bool:
+    return codex_host_evidence(command, identity) is not None
 
 
 def codex_restart_identity(session: str) -> CodexRestartIdentity:
@@ -329,12 +376,13 @@ def codex_restart_fence(identity, read_identity, read_status, composer_empty):
 @contextlib.contextmanager
 def codex_host_fence(identity: CodexRestartIdentity, command: list[str]):
     """Sample the host adapter before locking, inside the fence, and on final recheck."""
-    if not codex_host_idle(command, identity):
+    first = codex_host_evidence(command, identity)
+    if first is None:
         raise Refusal("busy", "Codex idle and empty composer are not proved")
     with codex_restart_fence(
         identity,
         lambda: codex_restart_identity(identity.session),
-        lambda _thread: "idle" if codex_host_idle(command, identity) else "unknown",
+        lambda _thread: "idle" if codex_host_evidence(command, identity) == first else "unknown",
         lambda _pane: True,
     ) as recheck:
         yield recheck
