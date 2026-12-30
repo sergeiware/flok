@@ -4072,3 +4072,39 @@ def restart(
         return _report(exc.reason, detail=exc.detail, **_refusal_remedy(exc, record))
     except (OSError, ValueError, TypeError) as exc:
         return _report("unavailable", detail=type(exc).__name__)
+
+
+def dispatch_internal_restart(argv: list[str]) -> int:
+    """Run the internal restart commands without loading the general dispatcher."""
+    from . import output as out
+    from .output import Untagged
+
+    action = argv[0]
+    if action == "codex-restart-pin" and argv[1:] == ["--probe"]:
+        out.raw(Untagged.INTERNAL_REPLY, "codex-restart-pin-v1")
+        return 0
+    if action == "codex-restart-pin" and len(argv) == 2:
+        status, thread = codex_child_pin(argv[1])
+        if thread:
+            out.raw(Untagged.INTERNAL_REPLY, thread)
+        return status
+    if action == "restart-exec" and len(argv) >= 3:
+        return exec_replacement(argv[1], argv[2:])
+    if action == "restart-remedy" and len(argv) == 2:
+        out.raw(Untagged.INTERNAL_REPLY, fenced_remedy(argv[1]))
+        return 0
+    if action == "restart-pin" and argv[1:] == ["--probe"]:
+        out.raw(Untagged.INTERNAL_REPLY, RESTART_PIN_PROTOCOL)
+        return 0
+    if action == "restart-pin" and len(argv) == 3:
+        status, transcript = child_pin(argv[1], argv[2])
+        if transcript:
+            out.raw(Untagged.INTERNAL_REPLY, transcript)
+        return status
+    if action == "restart-detached" and len(argv) == 2:
+        report = restart(argv[1], detached=True)
+        return 0 if report["reason"] == "restarted" else 1
+    if action == "restart-auto" and len(argv) == 2:
+        report = restart_auto(argv[1])
+        return 0 if report["reason"] in ("restarted", "no-trigger", "disabled") else 1
+    return 1

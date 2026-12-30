@@ -265,36 +265,9 @@ def _dispatch_internal(argv: list[str]) -> None:
         "restart-remedy",
         "restart-exec",
     ):
-        from . import session_restart
+        from .session_restart import dispatch_internal_restart
 
-        if action == "codex-restart-pin" and argv[1:] == ["--probe"]:
-            _out.raw(Untagged.INTERNAL_REPLY, "codex-restart-pin-v1")
-            sys.exit(0)
-        if action == "codex-restart-pin" and len(argv) == 2:
-            status, thread = session_restart.codex_child_pin(argv[1])
-            if thread:
-                _out.raw(Untagged.INTERNAL_REPLY, thread)
-            sys.exit(status)
-        if action == "restart-exec" and len(argv) >= 3:
-            sys.exit(session_restart.exec_replacement(argv[1], argv[2:]))
-        if action == "restart-remedy" and len(argv) == 2:
-            _out.raw(Untagged.INTERNAL_REPLY, session_restart.fenced_remedy(argv[1]))
-            sys.exit(0)
-        if action == "restart-pin" and argv[1:] == ["--probe"]:
-            _out.raw(Untagged.INTERNAL_REPLY, session_restart.RESTART_PIN_PROTOCOL)
-            sys.exit(0)
-        if action == "restart-pin" and len(argv) == 3:
-            status, transcript = session_restart.child_pin(argv[1], argv[2])
-            if transcript:
-                _out.raw(Untagged.INTERNAL_REPLY, transcript)
-            sys.exit(status)
-        if action == "restart-detached" and len(argv) == 2:
-            report = session_restart.restart(argv[1], detached=True)
-            sys.exit(0 if report["reason"] == "restarted" else 1)
-        if action == "restart-auto" and len(argv) == 2:
-            report = session_restart.restart_auto(argv[1])
-            sys.exit(0 if report["reason"] in ("restarted", "no-trigger", "disabled") else 1)
-        sys.exit(1)
+        sys.exit(dispatch_internal_restart(argv))
     if action == "emit":
         # Before the config load: the session script runs this once per message.
         sys.exit(_internal_emit(argv[1:]))
