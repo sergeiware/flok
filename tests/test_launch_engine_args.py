@@ -201,7 +201,15 @@ def test_supervisor_starts_engine_and_recovers_args(launch, tmp_path, monkeypatc
     assert code == 0, out + err
     assert recovered["extra_args"] == EXTRA
     assert recovered["argv"][-(len(EXTRA) + 1) :] == ["--", *EXTRA]
-    assert delivered[-len(EXTRA) :] == EXTRA
+    if engine == "c":
+        model = delivered.index("--model")
+        name = delivered.index("--name")
+        separator = delivered.index("--")
+        assert delivered[model:name] == EXTRA[:2]
+        assert delivered[name:separator] == ["--name", TITLE]
+        assert delivered[separator:] == EXTRA[2:]
+    else:
+        assert delivered[-len(EXTRA) :] == EXTRA
 
 
 def test_supervisor_recovery_rejects_invalid_engine_args():

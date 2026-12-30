@@ -571,6 +571,9 @@ def get_engine_script(
     agy_supervisor_after_child = "        unset AI_CLI_AGY_SIGN_IN_VERIFIED\n" if engine == "g" else ""
     agy_extra_tokens = " ".join(shlex.quote(arg) for arg in resolved_agy_args)
     resolved_claude_args = list(claude_args or []) if engine == "c" else []
+    claude_separator = resolved_claude_args.index("--") if "--" in resolved_claude_args else len(resolved_claude_args)
+    claude_options = resolved_claude_args[:claude_separator]
+    claude_positionals = resolved_claude_args[claude_separator:]
     resolved_codex_args = codex_passthrough_args(codex_args or []) if engine == "cx" else []
     resolved_pi_args = list(pi_args or []) if engine == "p" else []
     if engine == "p":
@@ -610,26 +613,27 @@ def get_engine_script(
                 is_firstmate=_session_model.is_firstmate_session(
                     ai_name, chief_session_name=_session_model.read_firstmate_session_name()
                 ),
-                existing_args=resolved_claude_args,
+                existing_args=claude_options,
             )
             if policy is not None
             else []
         )
         _has_rc_flag = any(
             arg in {"--remote-control", "--no-remote-control"} or arg.startswith("--remote-control=")
-            for arg in resolved_claude_args
+            for arg in claude_options
         )
         claude_rc_flags = ["--remote-control", ai_name] if (_rc_required and not _has_rc_flag) else []
         claude_extra_flags = [
             *claude_policy_flags,
             *claude_rc_flags,
-            *_session_model.claude_append_system_prompt_flags(resolved_claude_args),
+            *_session_model.claude_append_system_prompt_flags(claude_options),
+            *claude_options,
         ]
     else:
         _rc_required = False
         claude_extra_flags = []
     claude_flag_tokens = (" " + " ".join(shlex.quote(arg) for arg in claude_extra_flags)) if claude_extra_flags else ""
-    claude_extra_tokens = " " + shlex.join(resolved_claude_args) if resolved_claude_args else ""
+    claude_extra_tokens = " " + shlex.join(claude_positionals) if claude_positionals else ""
     codex_extra_tokens = (
         (" -- " + " ".join(shlex.quote(arg) for arg in resolved_codex_args)) if resolved_codex_args else ""
     )
