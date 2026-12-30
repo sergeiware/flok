@@ -1,1 +1,0 @@
-- Allow a Codex resume to require one exact thread, refusing a fallback before modifying the slot record.

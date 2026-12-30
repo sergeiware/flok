@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING
 
-__version__ = "0.9.1"
+__version__ = "0.10.0"
 
 if TYPE_CHECKING:
     from .live_sessions import live_codex_sessions as live_codex_sessions
