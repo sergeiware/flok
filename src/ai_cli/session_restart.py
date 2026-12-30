@@ -2352,7 +2352,7 @@ def _recover_codex_attempt(session: str, commands: dict, settings: dict, *, chec
             },
         )
         _atomic_json(
-            request_path, {**request, "status": "verified" if succeeded else "failed", "result": report["reason"]}
+            request_path, {**request, "status": "retired" if succeeded else "failed", "result": report["reason"]}
         )
         return report
 
@@ -2388,8 +2388,7 @@ def restart_codex(
                     previous.get("version") == 2
                     and previous.get("engine") == "cx"
                     and previous.get("session") == session
-                    and previous.get("thread") == identity.thread
-                    and previous.get("status") == "verified"
+                    and previous.get("status") == "retired"
                     and previous.get("result") == "restarted"
                 ):
                     raise Refusal("restart-fenced", "previous restart needs explicit recovery")
@@ -2468,7 +2467,7 @@ def restart_codex(
             succeeded = report["reason"] == "restarted"
             _atomic_json(result_path, {**result, "reason": report["reason"], "failed": not succeeded})
             _atomic_json(
-                request_path, {**request, "status": "verified" if succeeded else "failed", "result": report["reason"]}
+                request_path, {**request, "status": "retired" if succeeded else "failed", "result": report["reason"]}
             )
             return report
     except Refusal as exc:
@@ -2618,13 +2617,18 @@ def clear_request(request_id: str, reason: str) -> None:
     session = path.name.removesuffix(".request.json")
     with session_lock(session) as check_lock:
         request = _object(path)
-        if (
-            path.is_symlink()
-            or request.get("request_id") != request_id
-            or request.get("version") != 1
-            or request.get("status") not in ("prepared", "acting", "failed")
-            or _pane(request)[0] != session
-        ):
+        codex_failed = (
+            request.get("version") == 2
+            and request.get("engine") == "cx"
+            and request.get("session") == session
+            and request.get("status") == "failed"
+        )
+        claude_request = (
+            request.get("version") == 1
+            and request.get("status") in ("prepared", "acting", "failed")
+            and _pane(request)[0] == session
+        )
+        if path.is_symlink() or request.get("request_id") != request_id or not (codex_failed or claude_request):
             raise Refusal("restart-fenced", "request changed or invalid")
         proof = _clear_proof(request)
         log_path = request.get("launch_log_path")
@@ -2886,6 +2890,15 @@ def resolve_child_pin(session: str, engine: str, title: str = "") -> tuple[int, 
         if not path.exists():
             return 3, ""
         request = _object(path)
+        if (
+            engine == "cx"
+            and request.get("version") == 2
+            and request.get("engine") == "cx"
+            and request.get("session") == session
+            and request.get("status") == "retired"
+            and request.get("result") == "restarted"
+        ):
+            return 3, ""
         if request.get("engine", "c") != engine:
             return 1, ""
         if engine == "c":

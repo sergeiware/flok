@@ -48,7 +48,17 @@ def test_good_path_records_verified_restart_and_signals_once(world, monkeypatch)
     assert report["reason"] == "restarted"
     assert len(sent) == 1 and sent[0][0] == identity.pid
     request = json.loads(restart.state_paths(identity.session)[2].read_text(encoding="utf-8"))
-    assert request["status"] == "verified" and request["thread"] == identity.thread
+    assert request["status"] == "retired" and request["thread"] == identity.thread
+
+
+def test_successful_restart_retires_launch_authorization(world, monkeypatch):
+    identity, settings, _ = world
+    monkeypatch.setattr(restart, "verify_codex_replacement", lambda *_: restart._report("restarted", local="VERIFIED"))
+    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "restarted"
+    _, result_path, request_path = restart.state_paths(identity.session)
+    assert json.loads(result_path.read_text())["reason"] == "restarted"
+    assert json.loads(request_path.read_text())["status"] == "retired"
+    assert restart.resolve_child_pin(identity.session, "cx") == (3, "")
 
 
 def test_failed_verification_fences_a_second_attempt(world, monkeypatch):
@@ -192,7 +202,7 @@ def test_crash_after_signal_recovers_by_verifying_without_second_signal(world, m
     report = restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})
     assert report["reason"] == "restarted"
     assert len(sent) == 1
-    assert json.loads(restart.state_paths(identity.session)[2].read_text())["status"] == "verified"
+    assert json.loads(restart.state_paths(identity.session)[2].read_text())["status"] == "retired"
 
 
 def test_recovery_is_reachable_after_old_process_leaves_the_census(world, monkeypatch):
