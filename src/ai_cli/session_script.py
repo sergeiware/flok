@@ -2538,7 +2538,7 @@ with open(path, 'w') as f:
         # when the app-server it runs under inherited a pane that has since closed.
         {codex_attended}(ai internal bind-codex-pane "${{TMUX_PANE:-}}" "$ai_name" >/dev/null 2>&1 || true) &
         if [[ $# -gt 0 ]]; then printf '%s' "$1" > "$prompt_file.codex"; fi
-        if {codex_attended}[[ -z "$(ai internal resolve-codex-session "$ai_name" 2>/dev/null)" ]]; then
+        if {codex_attended}! ${{_restart_requested:-false}} && [[ -z "$(ai internal resolve-codex-session "$ai_name" 2>/dev/null)" ]]; then
           local _cx_namer=(ai internal name-codex-session "$tmux_session" "$ai_name")
           if [[ $# -gt 0 ]]; then _cx_namer+=(--prompt-file "$prompt_file.codex"); fi
           ({LAUNCH_LOG_ENV}="$_ai_launch_log" "${{_cx_namer[@]}}" >/dev/null 2>&1 || true) &

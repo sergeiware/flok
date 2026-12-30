@@ -1588,7 +1588,7 @@ def descendants_gate(pid: int, cwd: Path, session: str | None = None) -> None:
         raise Refusal("background-work", "process tree unavailable") from exc
 
 
-def load_commands() -> dict[str, list[str]]:
+def load_commands(*, include_codex: bool = False) -> dict[str, list[str]]:
     commands = {}
     root = config.get_xdg_config_home() / "restart-session.d"
     for path in sorted(root.glob("*.toml")):
@@ -1596,6 +1596,8 @@ def load_commands() -> dict[str, list[str]]:
             with path.open("rb") as source:
                 data = tomllib.load(source)
             for name in ("inject", "observer", "codex_idle"):
+                if name == "codex_idle" and not include_codex:
+                    continue
                 if name not in data:
                     continue
                 argv = data[name]["argv"]
@@ -4068,6 +4070,7 @@ def restart(
             except Refusal:
                 pending = {}
             if pending.get("engine") == "cx" and pending.get("status") == "signalled":
+                commands = load_commands(include_codex=True)
                 recovered = _recover_codex_attempt(target, commands, settings, check=check)
                 if recovered is not None:
                     return recovered
@@ -4084,6 +4087,7 @@ def restart(
                 raise Refusal("target", "automatic target moved to another tmux session") from exc
             if event_completion:
                 raise Refusal("no-mechanism", "Codex event completion is unavailable") from exc
+            commands = load_commands(include_codex=True)
             identity = codex_restart_identity(codex_session)
             if not check and not detached and identity.pane == os.environ.get("TMUX_PANE"):
                 subprocess.Popen(

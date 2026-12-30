@@ -209,7 +209,7 @@ def test_recovery_is_reachable_after_old_process_leaves_the_census(world, monkey
         restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})
     monkeypatch.setattr(restart.config, "load_config", dict)
     monkeypatch.setattr(restart.config, "read_restart_config", lambda _: settings)
-    monkeypatch.setattr(restart, "load_commands", lambda: {"codex_idle": ["adapter"]})
+    monkeypatch.setattr(restart, "load_commands", lambda **_: {"codex_idle": ["adapter"]})
     monkeypatch.setattr(restart, "verify_codex_replacement", lambda *_: restart._report("restarted", local="VERIFIED"))
 
     def no_census(_):
