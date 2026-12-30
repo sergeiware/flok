@@ -1,1 +1,0 @@
-- `ai sessions list` can show the machine host group from your own `[session_peers] command`, `[session_relaunch.publish] enabled = false` stops a host publishing to Git, and the new `ai sessions reconcile` corrects local session records. The background timer now runs it and is installed on every macOS and Linux host.
