@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from ai_cli import name_list
+from ai_cli.name_sqlite import SqliteRegistry
 
 SOURCE_URL = "https://example.com/names-fixture.tar.gz"
 WORDS_URL = "https://example.com/dictionary-fixture.tgz"
@@ -78,6 +79,7 @@ def artifacts():
         }
     )
     policy = copy.deepcopy(name_list.DEFAULT_POLICY)
+    policy.pop("extra_sources", None)
     policy["source"] = {"url": SOURCE_URL, "digest": _sha256(source), "members": [MALE, FEMALE]}
     policy["confusable"].update(
         {"words_url": WORDS_URL, "words_digest": _sri512(dictionary), "words_member": DIC, "keep_names": ["ben"]}
@@ -213,6 +215,62 @@ def test_given_verified_downloads_when_refreshed_then_both_outputs_are_rewritten
     assert "one-edit-free subset" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("format_options", [{}, {"format": "json"}], ids=["file-extension", "source-format"])
+def test_given_a_pinned_extra_source_when_refreshed_then_json_names_pass_the_same_filters(
+    refresh, monkeypatch, format_options
+):
+    script, seed, _, policy, fetch = refresh
+    url = "https://example.com/extra-names.tgz"
+    member = "first-names" if format_options else "first-names.json"
+    archive = _tarball({member: '["ARLO", "Eve", "Cleo", "Éloi", "Al Li", "Bash", "Mark"]'})
+    text_url = "https://example.com/more-names.tgz"
+    text_member = "more-names.txt"
+    text_archive = _tarball({text_member: "Luca\nEnzo\n"})
+    policy["extra_sources"] = [
+        {"url": url, "digest": _sri512(archive), "members": [member], **format_options},
+        {"url": text_url, "digest": _sha256(text_archive), "members": [text_member]},
+    ]
+    policy["confusable"]["extra_words"] = ["bash"]
+    policy["confusable"]["keep_names"] = ["mark"]
+    dictionary = _tarball({DIC: "1\nmark\n"})
+    policy["confusable"]["words_digest"] = _sri512(dictionary)
+    downloads = {url: archive, text_url: text_archive, WORDS_URL: dictionary}
+    monkeypatch.setattr(name_list, "download", lambda requested: downloads.get(requested) or fetch(requested))
+
+    assert script.main() == 0
+
+    names = name_list.read_names(seed / "names.txt")
+    assert {"arlo", "cleo", "enzo", "luca", "mark", "otto"} <= set(names)
+    assert {"bash", "éloi", "al li"}.isdisjoint(names)
+    assert names.count("eve") == 1
+
+
+@pytest.mark.parametrize(
+    ("content", "tamper", "error"),
+    [
+        ('["Arlo"]', True, "digest mismatch"),
+        ('["Arlo", 42]', False, "JSON array of strings"),
+        ('{"name": "Arlo"}', False, "JSON array of strings"),
+        ('["Arlo"', False, "JSON array of strings"),
+    ],
+)
+def test_given_an_invalid_extra_source_when_refreshed_then_previous_outputs_survive(
+    refresh, monkeypatch, capsys, content, tamper, error
+):
+    script, seed, before, policy, fetch = refresh
+    url = "https://example.com/extra-names.tgz"
+    member = "first-names.json"
+    archive = _tarball({member: content})
+    policy["extra_sources"] = [{"url": url, "digest": _sha256(archive), "members": [member]}]
+    downloaded = archive + b"corruption" if tamper else archive
+    monkeypatch.setattr(name_list, "download", lambda requested: downloaded if requested == url else fetch(requested))
+
+    assert script.main() == 1
+
+    assert error in capsys.readouterr().err
+    assert {path.name: path.read_bytes() for path in seed.iterdir()} == before
+
+
 def test_given_the_shipped_seed_when_read_then_it_matches_its_record_at_the_template_defaults():
     names = name_list.read_names(name_list.DATA_DIR / name_list.NAMES_FILE)
     record = json.loads((name_list.DATA_DIR / name_list.GENERATION_FILE).read_text())
@@ -235,3 +293,12 @@ def test_given_a_fleet_policy_file_when_snapshotted_then_only_per_machine_tables
     config = {"limits": {"min_name_length": 3}, "denylist": [], "hosts": {"box": {"enabled": True}}, "defaults": {}}
 
     assert name_list.fleet_policy(config) == {"limits": {"min_name_length": 3}, "denylist": []}
+
+
+def test_given_the_shipped_seed_when_a_local_registry_opens_then_it_can_use_the_expanded_policy(tmp_path):
+    """A fresh registry exercises installed seed loading without starting a live session."""
+    snapshot = SqliteRegistry(tmp_path / "names.sqlite3").snapshot()
+
+    assert snapshot.policy == name_list.DEFAULT_POLICY
+    assert {"arlo", "esme", "liam", "mark", "will"} <= snapshot.available
+    assert set(snapshot.policy["confusable"]["extra_words"]).isdisjoint(snapshot.available)

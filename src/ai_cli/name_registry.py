@@ -113,6 +113,7 @@ _LOCAL_REF_CONTENDED = re.compile(
 # Every key a published policy snapshot may carry, and the keys each table may carry.
 # A snapshot with anything else was written by a newer version, and guessing what an
 # unknown key means is how two hosts would allocate under different rules.
+_SOURCE_KEYS = frozenset({"url", "digest", "members", "format"})
 _POLICY_TABLES: dict[str, frozenset[str] | None] = {
     "schema": None,
     "registry_ref": None,
@@ -124,7 +125,8 @@ _POLICY_TABLES: dict[str, frozenset[str] | None] = {
     "offline_spares": None,
     "denylist": None,
     "limits": frozenset({"min_name_length", "max_name_length"}),
-    "source": frozenset({"url", "digest", "members"}),
+    "source": _SOURCE_KEYS,
+    "extra_sources": None,
     "confusable": frozenset(
         {"words_url", "words_digest", "words_member", "max_edit_distance", "extra_words", "keep_names"}
     ),
@@ -509,6 +511,10 @@ def unknown_policy_keys(policy: dict) -> list[str]:
         allowed = _POLICY_TABLES[key]
         if allowed is not None and isinstance(value, dict):
             unknown += [f"{key}.{inner}" for inner in value if inner not in allowed]
+        if key == "extra_sources" and isinstance(value, list):
+            for index, source in enumerate(value):
+                if isinstance(source, dict):
+                    unknown += [f"extra_sources[{index}].{inner}" for inner in source if inner not in _SOURCE_KEYS]
         if key == "repos" and isinstance(value, dict):
             for alias, table in value.items():
                 if isinstance(table, dict):

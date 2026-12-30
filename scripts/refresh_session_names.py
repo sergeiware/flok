@@ -3,9 +3,9 @@
 
 The seed is the list an install with no shared name registry picks session names
 from. It is built by the same generator ``ai sync-names`` uses, at the package's
-default policy (``ai_cli.name_list.DEFAULT_POLICY``): both pinned artifacts are
+default policy (``ai_cli.name_list.DEFAULT_POLICY``): all pinned archives are
 downloaded and checked against their digests, the static filters are applied, and
-``names.txt`` and ``generation.json`` are rewritten. A failed download or digest
+``names.txt`` and ``generation.json`` are updated. A failed download or digest
 check exits non-zero and leaves both files unchanged.
 
 Review the diff of ``names.txt`` before committing it. A token that is not a usable
