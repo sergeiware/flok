@@ -244,6 +244,46 @@ class CodexRestartIdentity:
     started_at: float
 
 
+def codex_restart_identity(session: str) -> CodexRestartIdentity:
+    """Rebuild the live, census-verified process, pane and thread identity."""
+    from . import codex_session, live_sessions, session_registry
+
+    try:
+        census = live_sessions.live_codex_sessions()
+        if census is None:
+            raise ValueError("census unavailable")
+        rows = session_registry.load_registry()["sessions"]
+        matching = [row for row in rows if row.get("name") == session and row.get("kind") == "local"]
+        if len(matching) != 1:
+            raise ValueError("registry target ambiguous")
+        row = matching[0]
+        threads = [item["thread_id"] for item in census if item["registry_record_id"] == row.get("id")]
+        if len(threads) != 1 or not codex_session._thread_id(threads[0]):
+            raise ValueError("thread target ambiguous")
+        binding = _object(codex_session.codex_home() / codex_session.BINDINGS_DIR / f"{threads[0]}.json")
+        pane = binding.get("pane_id")
+        agent = row.get("agent_identity")
+        generation = row.get("generation")
+        if (
+            binding.get("thread_id") != threads[0]
+            or binding.get("tmux_session") != session
+            or not isinstance(pane, str)
+            or not re.fullmatch(r"%[0-9]+", pane)
+            or row.get("run_state") != "running"
+            or not isinstance(agent, dict)
+            or not isinstance(generation, str)
+            or not generation
+            or agent.get("generation") != generation
+        ):
+            raise ValueError("session identity unavailable")
+        pid, started = agent.get("pid"), agent.get("started_at")
+        if type(pid) is not int or pid <= 1 or not _number(started) or psutil.Process(pid).create_time() != started:
+            raise ValueError("agent process identity unavailable")
+        return CodexRestartIdentity(session, pane, threads[0], generation, pid, started)
+    except (OSError, ValueError, KeyError, TypeError, psutil.Error, session_registry.RegistryError, Refusal) as exc:
+        raise Refusal("identity", "Codex session identity unavailable or changed") from exc
+
+
 @contextlib.contextmanager
 def codex_restart_fence(identity, read_identity, read_status, composer_empty):
     """Hold the restart lock while checking a bound thread and pane; yield a final recheck."""

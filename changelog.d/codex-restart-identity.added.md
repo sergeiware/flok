@@ -1,0 +1,1 @@
+- Add a verified Codex restart identity snapshot that binds the thread, pane, launcher generation and process birth.
