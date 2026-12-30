@@ -388,6 +388,68 @@ def codex_host_fence(identity: CodexRestartIdentity, command: list[str]):
         yield recheck
 
 
+def codex_installed_version(managed: Managed) -> str:
+    """Read the executable version in the supervisor's launch environment."""
+    try:
+        environment = psutil.Process(managed.supervisor_pid).environ()
+        if "PATH" not in environment and sys.platform == "darwin":
+            environment = _tmux_pane_environment(managed.session)
+        if "PATH" not in environment:
+            raise ValueError("supervisor PATH unavailable")
+        cwd = (
+            Path(psutil.Process(managed.supervisor_pid).cwd()) / (managed.metadata.get("worktree_dir") or "")
+        ).resolve()
+        search = os.pathsep.join(str(cwd / entry) for entry in environment["PATH"].split(os.pathsep))
+        executable = shutil.which("codex", path=search)
+        if executable is None:
+            raise ValueError("executable unavailable")
+        result = subprocess.run(
+            [executable, "--version"],
+            cwd=cwd,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        match = re.fullmatch(r"codex-cli ([0-9.]+)\s*", result.stdout) if result.returncode == 0 else None
+        if match is None:
+            raise ValueError("version unavailable")
+        return match[1]
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError, psutil.Error, SystemError) as exc:
+        raise Refusal("unavailable", "installed Codex version cannot be proved") from exc
+
+
+def verify_codex_replacement(
+    old: CodexRestartIdentity,
+    old_publisher: CodexPublisherEvidence,
+    managed: Managed,
+    expected_version: str,
+    command: list[str],
+    timeout: float,
+) -> dict:
+    """Verify the new process and publisher; timeout never initiates another action."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            new = codex_restart_identity(old.session)
+            publisher = codex_host_evidence(command, new)
+            if publisher is not None and codex_replacement_proved(old, old_publisher, new, publisher, expected_version):
+                parents = psutil.Process(new.pid).parents()
+                if (
+                    _same(managed.supervisor_pid, asdict(managed.supervisor_identity))
+                    and managed.supervisor_pid in [parent.pid for parent in parents]
+                    and codex_restart_identity(old.session) == new
+                    and codex_host_evidence(command, new) == publisher
+                ):
+                    return _report("restarted", local="VERIFIED", replacement_pid=new.pid)
+        except (Refusal, OSError, ValueError, TypeError, psutil.Error):
+            pass
+        if time.monotonic() >= deadline:
+            return _report("verification-failed", detail="Codex replacement evidence did not arrive", local="FAILED")
+        time.sleep(POLL_SECONDS)
+
+
 def attached_background_id(command_lines: list[list[str]]) -> str | None:
     """The background id named by a ``claude attach <id>`` command line, or None."""
     for argv in command_lines:
@@ -2188,6 +2250,112 @@ def codex_managed_gate(identity: CodexRestartIdentity, settings: dict) -> Manage
         raise
     except (OSError, ValueError, KeyError, TypeError, psutil.Error, StopIteration, SystemError) as exc:
         raise Refusal("supervisor-upgrade-required", "Codex supervisor compatibility cannot be established") from exc
+
+
+def restart_codex(session: str, settings: dict, commands: dict, *, check: bool = False) -> dict:
+    """One fenced Codex action; an uncertain result remains fenced for recovery."""
+    try:
+        if not _signal_supported():
+            raise Refusal("no-mechanism", "Codex restart requires a supported process signal")
+        identity = codex_restart_identity(session)
+        command = commands.get("codex_idle") or []
+        managed = codex_managed_gate(identity, settings)
+        expected_version = codex_installed_version(managed)
+        if check:
+            with codex_host_fence(identity, command):
+                if codex_managed_gate(identity, settings) != managed:
+                    raise Refusal("identity", "Codex supervisor changed")
+                return _report("ready", local="VERIFIED")
+        old_publisher = codex_host_evidence(command, identity)
+        if old_publisher is None:
+            raise Refusal("busy", "Codex idle, composer and publisher are not proved")
+        with codex_host_fence(identity, command) as recheck:
+            _, result_path, request_path = state_paths(session)
+            if request_path.exists():
+                previous = _object(request_path)
+                if not (
+                    previous.get("version") == 2
+                    and previous.get("engine") == "cx"
+                    and previous.get("session") == session
+                    and previous.get("thread") == identity.thread
+                    and previous.get("status") == "complete"
+                    and previous.get("result") == "restarted"
+                ):
+                    raise Refusal("restart-fenced", "previous restart needs explicit recovery")
+            if result_path.exists():
+                previous_result = _object(result_path)
+                if time.time() - previous_result.get("last_restart", 0) < settings["cooldown_seconds"]:
+                    raise Refusal("cooldown")
+            if (
+                codex_managed_gate(identity, settings) != managed
+                or codex_host_evidence(command, identity) != old_publisher
+            ):
+                raise Refusal("identity", "Codex supervisor or publisher changed")
+            cwd = (
+                Path(psutil.Process(managed.supervisor_pid).cwd()) / (managed.metadata.get("worktree_dir") or "")
+            ).resolve()
+            request = {
+                "version": 2,
+                "engine": "cx",
+                "session": session,
+                "pane": identity.pane,
+                "thread": identity.thread,
+                "generation": identity.generation,
+                "request_id": str(uuid.uuid4()),
+                "status": "prepared",
+                "cwd": str(cwd),
+                "supervisor_pid": managed.supervisor_pid,
+                "supervisor_identity": asdict(managed.supervisor_identity),
+                "old_child_pid": managed.child_pid,
+                "old_child_identity": asdict(managed.child_identity),
+                "old_agent_pid": identity.pid,
+                "old_agent_identity": asdict(managed.agent_identity),
+                "owner_pid": os.getpid(),
+                "owner_identity": asdict(_identity(os.getpid())),
+                "script_digest": _digest(managed.script),
+                "expected_version": expected_version,
+                "expires_at": time.time()
+                + max(settings["request_lifetime_floor_seconds"], settings["relaunch_timeout_seconds"]),
+            }
+            _atomic_json(request_path, request)
+            result = {
+                "session_id": identity.thread,
+                "last_restart": time.time(),
+                "failed": True,
+                "reason": "interrupted",
+            }
+            _atomic_json(result_path, result)
+            request["status"] = "acting"
+            _atomic_json(request_path, request)
+            try:
+                recheck()
+                if (
+                    codex_managed_gate(identity, settings) != managed
+                    or codex_host_evidence(command, identity) != old_publisher
+                    or codex_installed_version(managed) != expected_version
+                ):
+                    raise Refusal("identity", "Codex supervisor or publisher changed before action")
+                recheck()
+                os.kill(identity.pid, signal.SIGTERM)
+                report = verify_codex_replacement(
+                    identity, old_publisher, managed, expected_version, command, settings["relaunch_timeout_seconds"]
+                )
+            except Refusal as exc:
+                report = _report(exc.reason, detail=exc.detail)
+            except (OSError, ValueError, KeyError, TypeError, psutil.Error):
+                report = _report(
+                    "verification-failed", detail="Codex action or evidence became unavailable", local="FAILED"
+                )
+            succeeded = report["reason"] == "restarted"
+            _atomic_json(result_path, {**result, "reason": report["reason"], "failed": not succeeded})
+            _atomic_json(
+                request_path, {**request, "status": "complete" if succeeded else "failed", "result": report["reason"]}
+            )
+            return report
+    except Refusal as exc:
+        return _report(exc.reason, detail=exc.detail)
+    except (OSError, ValueError, KeyError, TypeError, psutil.Error):
+        return _report("unavailable", detail="Codex restart evidence unavailable")
 
 
 def boot_recipe_gate(record: dict) -> None:

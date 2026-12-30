@@ -1,0 +1,118 @@
+"""A Codex restart is fenced, single-action, and verified separately."""
+
+import contextlib
+import json
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from ai_cli import session_restart as restart
+from ai_cli.process_probe import ProcessIdentity
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    identity = restart.CodexRestartIdentity("cx-example", "%42", "thread", "gen", 123, 9.0)
+    birth = ProcessIdentity("test", 1)
+    script = tmp_path / "supervisor.sh"
+    script.write_text("supervisor", encoding="utf-8")
+    managed = restart.Managed("cx-example", "%42", "gen", 789, birth, 456, birth, birth, script, "supervisor", {})
+    publisher = restart.CodexPublisherEvidence("publisher-old", "1.0.0")
+    sent = []
+    monkeypatch.setattr(restart.config, "get_xdg_state_home", lambda: tmp_path)
+    monkeypatch.setattr(restart, "_signal_supported", lambda: True)
+    monkeypatch.setattr(restart, "codex_restart_identity", lambda _: identity)
+    monkeypatch.setattr(restart, "codex_managed_gate", lambda *_: managed)
+    monkeypatch.setattr(restart, "codex_installed_version", lambda _: "2.0.0")
+    monkeypatch.setattr(restart, "codex_host_evidence", lambda *_: publisher)
+    monkeypatch.setattr(restart, "_identity", lambda _: birth)
+    monkeypatch.setattr(restart.psutil, "Process", lambda _: SimpleNamespace(cwd=lambda: str(tmp_path)))
+    monkeypatch.setattr(restart.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+
+    @contextlib.contextmanager
+    def fence(*_):
+        yield lambda: None
+
+    monkeypatch.setattr(restart, "codex_host_fence", fence)
+    settings = {"cooldown_seconds": 0, "request_lifetime_floor_seconds": 30, "relaunch_timeout_seconds": 1}
+    return identity, settings, sent
+
+
+def test_good_path_records_verified_restart_and_signals_once(world, monkeypatch):
+    identity, settings, sent = world
+    monkeypatch.setattr(restart, "verify_codex_replacement", lambda *_: restart._report("restarted", local="VERIFIED"))
+    report = restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})
+    assert report["reason"] == "restarted"
+    assert len(sent) == 1 and sent[0][0] == identity.pid
+    request = json.loads(restart.state_paths(identity.session)[2].read_text(encoding="utf-8"))
+    assert request["status"] == "complete" and request["thread"] == identity.thread
+
+
+def test_failed_verification_fences_a_second_attempt(world, monkeypatch):
+    identity, settings, sent = world
+    monkeypatch.setattr(restart, "verify_codex_replacement", lambda *_: restart._report("verification-failed"))
+    assert (
+        restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"]
+        == "verification-failed"
+    )
+    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "restart-fenced"
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("refusal", ["publisher", "managed", "adapter"])
+def test_unproved_initial_evidence_never_signals(world, monkeypatch, refusal):
+    identity, settings, sent = world
+    if refusal == "publisher":
+        monkeypatch.setattr(restart, "codex_host_evidence", lambda *_: None)
+    elif refusal == "managed":
+
+        def reject(*_):
+            raise restart.Refusal("identity")
+
+        monkeypatch.setattr(restart, "codex_managed_gate", reject)
+    else:
+
+        @contextlib.contextmanager
+        def reject(*_):
+            raise restart.Refusal("busy")
+            yield
+
+        monkeypatch.setattr(restart, "codex_host_fence", reject)
+    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] != "restarted"
+    assert sent == []
+
+
+def test_final_guard_refusal_never_signals(world, monkeypatch):
+    identity, settings, sent = world
+
+    @contextlib.contextmanager
+    def fence(*_):
+        def reject():
+            raise restart.Refusal("busy")
+
+        yield reject
+
+    monkeypatch.setattr(restart, "codex_host_fence", fence)
+    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "busy"
+    assert sent == []
+
+
+def test_verification_requires_new_publisher_and_supervisor_ownership(world, monkeypatch, tmp_path):
+    old, _, _ = world
+    new = replace(old, pid=124, started_at=10.0)
+    birth = ProcessIdentity("test", 1)
+    managed = restart.Managed(old.session, old.pane, old.generation, 789, birth, 456, birth, birth, tmp_path, "", {})
+    monkeypatch.setattr(restart, "codex_restart_identity", lambda _: new)
+    monkeypatch.setattr(restart, "codex_host_evidence", lambda *_: restart.CodexPublisherEvidence("new", "2.0.0"))
+    monkeypatch.setattr(restart, "_same", lambda *_: True)
+    monkeypatch.setattr(
+        restart.psutil, "Process", lambda _: SimpleNamespace(parents=lambda: [SimpleNamespace(pid=789)])
+    )
+    original = restart.CodexPublisherEvidence("old", "1.0.0")
+    assert restart.verify_codex_replacement(old, original, managed, "2.0.0", ["adapter"], 0)["reason"] == "restarted"
+    monkeypatch.setattr(restart.psutil, "Process", lambda _: SimpleNamespace(parents=list))
+    assert (
+        restart.verify_codex_replacement(old, original, managed, "2.0.0", ["adapter"], 0)["reason"]
+        == "verification-failed"
+    )
