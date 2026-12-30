@@ -1,8 +1,8 @@
 """The available-name list: download, digest check, static filters, generation record.
 
 Session names are short human first names. The list a session may take one from is
-generated, never hand-edited: :func:`generate` downloads two pinned artifacts (a
-public-domain first-name list and a spell-checker dictionary), checks each against its
+generated, never hand-edited: :func:`generate` downloads pinned name archives and
+a spell-checker dictionary, checks each against its
 pinned digest, keeps the names whose length is inside the policy's limits, and drops
 every common English word, every denylisted name and every entry of the shipped
 ``non-names.txt``. The result is ``names.txt`` plus a ``generation.json`` recording how
@@ -13,7 +13,7 @@ seed this package ships under ``data/session-names/``, which is what an install 
 shared registry picks from. ``ai sync-names`` writes the shared registry's copy at the
 limits that registry's policy sets.
 
-Nothing is written unless both downloads verify: a digest mismatch or a missing archive
+Nothing is written unless all downloads verify: a digest mismatch or a missing archive
 member raises :class:`NameListError` before any output file is opened, so a failed
 refresh leaves the previous list byte for byte as it was.
 """
@@ -68,6 +68,15 @@ DEFAULT_POLICY: dict = {
         "digest": "sha256:726e46254f2ed03f1ffb5d941dae3bc67c35123941c29becd02d48d0caa2a671",
         "members": ["names-0.3.0/names/dist.male.first", "names-0.3.0/names/dist.female.first"],
     },
+    "extra_sources": [
+        {
+            "url": "https://registry.npmjs.org/human-names/-/human-names-1.0.13.tgz",
+            "digest": (
+                "sha512-+lbMuQ8XEM/QBtnKM7RsHvFxWZEN0RHPOfrclPIuEApbCHv21GllpYuLm5ubkR9TvPPk61M4WGID163qF1CkGg=="
+            ),
+            "members": ["package/data/female-human-names-en.json", "package/data/male-human-names-en.json"],
+        }
+    ],
     "confusable": {
         "words_url": "https://registry.npmjs.org/dictionary-en/-/dictionary-en-4.0.0.tgz",
         "words_digest": (
@@ -75,8 +84,92 @@ DEFAULT_POLICY: dict = {
         ),
         "words_member": "package/index.dic",
         "max_edit_distance": 1,
-        "extra_words": [],
-        "keep_names": [],
+        "extra_words": [
+            "bash",
+            "cli",
+            "curl",
+            "dev",
+            "diff",
+            "docs",
+            "exec",
+            "fork",
+            "git",
+            "grep",
+            "helm",
+            "http",
+            "init",
+            "java",
+            "json",
+            "kill",
+            "lint",
+            "logs",
+            "make",
+            "mock",
+            "node",
+            "noop",
+            "null",
+            "perl",
+            "ping",
+            "pipe",
+            "pull",
+            "push",
+            "pypi",
+            "quit",
+            "repo",
+            "root",
+            "ruby",
+            "rust",
+            "sed",
+            "shim",
+            "skip",
+            "snap",
+            "sort",
+            "spec",
+            "sudo",
+            "sync",
+            "tail",
+            "task",
+            "test",
+            "tmux",
+            "toml",
+            "true",
+            "unix",
+            "venv",
+            "wait",
+            "warn",
+            "yaml",
+            "zero",
+        ],
+        "keep_names": [
+            "bill",
+            "dale",
+            "dawn",
+            "dean",
+            "drew",
+            "earl",
+            "gene",
+            "glen",
+            "iris",
+            "jack",
+            "jade",
+            "jean",
+            "john",
+            "josh",
+            "lily",
+            "lulu",
+            "mark",
+            "mike",
+            "nick",
+            "noel",
+            "opal",
+            "rick",
+            "rose",
+            "tony",
+            "troy",
+            "wade",
+            "ward",
+            "will",
+        ],
     },
 }
 
@@ -157,6 +250,30 @@ def parse_names(text: str) -> set[str]:
     return names
 
 
+def _read_name_source(source: dict, fetch: Callable[[str], bytes]) -> set[str]:
+    url = source["url"]
+    archive = fetch(url)
+    verify(archive, source["digest"], url)
+    names: set[str] = set()
+    for member in source["members"]:
+        data = read_member(archive, member, url)
+        format_ = source.get("format", "json" if member.lower().endswith(".json") else "text")
+        if format_ == "text":
+            names.update(parse_names(data.decode("ascii")))
+        elif format_ == "json":
+            error = f"{url} member {member!r} must contain a JSON array of strings; nothing was written"
+            try:
+                entries = json.loads(data)
+            except (ValueError, RecursionError) as exc:
+                raise NameListError(error) from exc
+            if not isinstance(entries, list) or not all(isinstance(entry, str) for entry in entries):
+                raise NameListError(error)
+            names.update(name for name in map(str.lower, entries) if _NAME_RE.fullmatch(name))
+        else:
+            raise NameListError(f"{url} has unsupported name list format {format_!r}; expected 'text' or 'json'")
+    return names
+
+
 def parse_common_words(text: str) -> set[str]:
     """The lowercase entries of a Hunspell ``.dic`` file, which are its common words.
 
@@ -217,14 +334,12 @@ def generate(
     fetch = fetch or download
     source = policy["source"]
     confusable = policy["confusable"]
-    source_bytes = fetch(source["url"])
-    verify(source_bytes, source["digest"], source["url"])
+    names = _read_name_source(source, fetch)
+    for extra_source in policy.get("extra_sources", []):
+        names.update(_read_name_source(extra_source, fetch))
     words_bytes = fetch(confusable["words_url"])
     verify(words_bytes, confusable["words_digest"], confusable["words_url"])
 
-    names: set[str] = set()
-    for member in source["members"]:
-        names |= parse_names(read_member(source_bytes, member, source["url"]).decode("ascii"))
     words = parse_common_words(read_member(words_bytes, confusable["words_member"], confusable["words_url"]).decode())
     kept = filter_names(names, words, policy, read_non_names() if non_names is None else non_names)
 
@@ -257,12 +372,16 @@ def render_record(record: dict) -> str:
 
 
 def write_outputs(directory: Path, generation: Generation) -> None:
-    """Write ``names.txt`` and ``generation.json`` into ``directory``, each replaced atomically."""
+    """Atomically replace each output whose bytes differ from the generated content."""
     directory.mkdir(parents=True, exist_ok=True)
     for filename, text in (
         (NAMES_FILE, render_names(generation.names)),
         (GENERATION_FILE, render_record(generation.record)),
     ):
+        target = directory / filename
+        with contextlib.suppress(FileNotFoundError):
+            if target.read_bytes() == text.encode("utf-8"):
+                continue
         fd, temp_name = tempfile.mkstemp(prefix=f".{filename}.", dir=directory)
         staged = Path(temp_name)
         try:
@@ -270,7 +389,7 @@ def write_outputs(directory: Path, generation: Generation) -> None:
                 handle.write(text)
             # mkstemp creates the file owner-only; the list is shared data, readable by all.
             staged.chmod(0o644)
-            replace_file(staged, directory / filename)
+            replace_file(staged, target)
         except BaseException:
             with contextlib.suppress(FileNotFoundError):
                 staged.unlink()

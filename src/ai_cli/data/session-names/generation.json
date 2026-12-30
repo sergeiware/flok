@@ -1,20 +1,114 @@
 {
-  "count": 622,
+  "count": 863,
   "count_by_length": {
-    "3": 140,
-    "4": 482
+    "3": 179,
+    "4": 684
   },
-  "generated_at": "2026-10-23T19:52:13Z",
+  "generated_at": "2026-12-30T18:29:16Z",
   "policy": {
     "confusable": {
-      "extra_words": [],
-      "keep_names": [],
+      "extra_words": [
+        "bash",
+        "cli",
+        "curl",
+        "dev",
+        "diff",
+        "docs",
+        "exec",
+        "fork",
+        "git",
+        "grep",
+        "helm",
+        "http",
+        "init",
+        "java",
+        "json",
+        "kill",
+        "lint",
+        "logs",
+        "make",
+        "mock",
+        "node",
+        "noop",
+        "null",
+        "perl",
+        "ping",
+        "pipe",
+        "pull",
+        "push",
+        "pypi",
+        "quit",
+        "repo",
+        "root",
+        "ruby",
+        "rust",
+        "sed",
+        "shim",
+        "skip",
+        "snap",
+        "sort",
+        "spec",
+        "sudo",
+        "sync",
+        "tail",
+        "task",
+        "test",
+        "tmux",
+        "toml",
+        "true",
+        "unix",
+        "venv",
+        "wait",
+        "warn",
+        "yaml",
+        "zero"
+      ],
+      "keep_names": [
+        "bill",
+        "dale",
+        "dawn",
+        "dean",
+        "drew",
+        "earl",
+        "gene",
+        "glen",
+        "iris",
+        "jack",
+        "jade",
+        "jean",
+        "john",
+        "josh",
+        "lily",
+        "lulu",
+        "mark",
+        "mike",
+        "nick",
+        "noel",
+        "opal",
+        "rick",
+        "rose",
+        "tony",
+        "troy",
+        "wade",
+        "ward",
+        "will"
+      ],
       "max_edit_distance": 1,
       "words_digest": "sha512-3NHnE1uq33ZE/CIwaZ6gqxa4BnglHnxeAcTM0GJ7cmtRGcvX9InMK/IqLtYcUMFCUpUNgybH+DzkqdgAo3F1zg==",
       "words_member": "package/index.dic",
       "words_url": "https://registry.npmjs.org/dictionary-en/-/dictionary-en-4.0.0.tgz"
     },
     "denylist": [],
+    "extra_sources": [
+      {
+        "digest": "sha512-+lbMuQ8XEM/QBtnKM7RsHvFxWZEN0RHPOfrclPIuEApbCHv21GllpYuLm5ubkR9TvPPk61M4WGID163qF1CkGg==",
+        "members": [
+          "package/data/female-human-names-en.json",
+          "package/data/male-human-names-en.json"
+        ],
+        "url": "https://registry.npmjs.org/human-names/-/human-names-1.0.13.tgz"
+      }
+    ],
     "limits": {
       "max_name_length": 4,
       "min_name_length": 3
@@ -36,7 +130,7 @@
   },
   "policy_commit": null,
   "policy_committed_at": null,
-  "policy_digest": "sha256:d5edccb438fa40b0da92950e4f242d113116332bd005f4ffd5d66b37a04fa01c",
+  "policy_digest": "sha256:ef6c887136c62b2b58f4cc3ffd7b51552ee7ec522beb94e388cbc18b3536b13d",
   "schema": 1,
   "source": {
     "digest": "sha256:726e46254f2ed03f1ffb5d941dae3bc67c35123941c29becd02d48d0caa2a671",
@@ -46,5 +140,5 @@
     "digest": "sha512-3NHnE1uq33ZE/CIwaZ6gqxa4BnglHnxeAcTM0GJ7cmtRGcvX9InMK/IqLtYcUMFCUpUNgybH+DzkqdgAo3F1zg==",
     "url": "https://registry.npmjs.org/dictionary-en/-/dictionary-en-4.0.0.tgz"
   },
-  "writer": "ai-cli-utils 0.8.0"
+  "writer": "ai-cli-utils 0.9.1"
 }
