@@ -94,3 +94,17 @@ def test_launch_argument_passes_the_pin_to_prepare(confirmed_slot, monkeypatch):
     )
     assert result == 1
     assert writes == []
+
+
+def test_version_pin_must_match_the_child_environment(confirmed_slot, monkeypatch):
+    path, cwd, writes = confirmed_slot
+    monkeypatch.setattr(
+        codex_session.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout="codex-cli 1.2.3\n"),
+    )
+    args = ["prepare", str(path), str(cwd), "cx-example", "false", "local-tmux", "--expected-thread", THREAD]
+    assert codex_session.main([*args, "--expected-version", "2.0.0"]) == 1
+    assert writes == []
+    assert codex_session.main([*args, "--expected-version", "1.2.3"]) == 0
+    assert writes == [True]

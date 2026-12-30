@@ -127,6 +127,35 @@ def state_paths(session: str) -> tuple[Path, Path, Path]:
     return root / f"{session}.lock", root / f"{session}.json", root / f"{session}.request.json"
 
 
+def codex_detached_result_path(session: str, token: str) -> Path:
+    if str(uuid.UUID(token)) != token:
+        raise ValueError("invalid detached restart token")
+    return state_paths(session)[1].parent / f"{session}.{token}.detached.json"
+
+
+def _codex_authorization_retired(session: str, request: dict) -> bool:
+    if not (
+        request.get("version") == 2
+        and request.get("engine") == "cx"
+        and request.get("session") == session
+        and request.get("result") == "restarted"
+    ):
+        return False
+    if request.get("status") == "retired":
+        return True
+    if request.get("status") != "verified":
+        return False
+    try:
+        result = _object(state_paths(session)[1])
+        return (
+            result.get("session_id") == request.get("thread")
+            and result.get("reason") == "restarted"
+            and result.get("failed") is False
+        )
+    except Refusal:
+        return False
+
+
 @contextlib.contextmanager
 def session_lock(session: str):
     """Shared actor protocol: stable OS lock inode, never unlink the lock file."""
@@ -2236,11 +2265,13 @@ def codex_managed_gate(identity: CodexRestartIdentity, settings: dict) -> Manage
         running = (_script_source(supervisor, script), _script_source(child.pid, script))
         if not all(_compatible(text, expected) for text in (source, *running)):
             raise Refusal("supervisor-upgrade-required", "unknown running supervisor or child program")
-        if not all("ai internal codex-restart-pin" in text for text in (source, *running)):
+        if not all(
+            "ai internal codex-restart-pin" in text and "--expected-version" in text for text in (source, *running)
+        ):
             raise Refusal("supervisor-upgrade-required", "running Codex supervisor lacks pinned restart support")
         child_cwd = (Path(psutil.Process(supervisor).cwd()) / (metadata.get("worktree_dir") or "")).resolve()
         _restart_pin_gate(
-            supervisor, child_cwd, identity.session, action="codex-restart-pin", protocol="codex-restart-pin-v1"
+            supervisor, child_cwd, identity.session, action="codex-restart-pin", protocol="codex-restart-pin-v2"
         )
         return Managed(
             identity.session,
@@ -2379,17 +2410,39 @@ def codex_rollout_gate(cwd: Path, thread: str) -> None:
         raise Refusal("no-rollout", "the pinned Codex thread is not proved resumable")
 
 
+def _close_pidfd(fd: int) -> None:
+    os.close(fd)
+
+
 def restart_codex(
-    session: str, settings: dict, commands: dict, *, check: bool = False, pre_signal: Callable[[], None] | None = None
+    session: str,
+    settings: dict,
+    commands: dict,
+    *,
+    check: bool = False,
+    pre_signal: Callable[[], None] | None = None,
+    expected_identity: CodexRestartIdentity | None = None,
 ) -> dict:
-    """One fenced Codex action; an uncertain result remains fenced for recovery."""
+    """One fenced Codex action; an uncertain result remains fenced for recovery.
+
+    On macOS PID reuse remains possible in the interval after the last start-time read.
+    A turn may start in the milliseconds between the final idle proof and the signal.
+    """
     try:
         if not _signal_supported():
             raise Refusal("no-mechanism", "Codex restart requires a supported process signal")
+        if sys.platform.startswith("linux") and (
+            not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal")
+        ):
+            raise Refusal("no-mechanism", "a process-bound signal is unavailable")
+        if not (sys.platform.startswith("linux") or sys.platform == "darwin"):
+            raise Refusal("no-mechanism", "Codex signalling is unsupported on this platform")
         recovered = _recover_codex_attempt(session, commands, settings, check=check)
         if recovered is not None:
             return recovered
         identity = codex_restart_identity(session)
+        if expected_identity is not None and identity != expected_identity:
+            raise Refusal("identity", "detached Codex target changed")
         command = commands.get("codex_idle") or []
         managed = codex_managed_gate(identity, settings)
         expected_version = codex_installed_version(managed)
@@ -2400,13 +2453,7 @@ def restart_codex(
             _, result_path, request_path = state_paths(session)
             if request_path.exists():
                 previous = _object(request_path)
-                if not (
-                    previous.get("version") == 2
-                    and previous.get("engine") == "cx"
-                    and previous.get("session") == session
-                    and previous.get("status") == "retired"
-                    and previous.get("result") == "restarted"
-                ):
+                if not _codex_authorization_retired(session, previous):
                     raise Refusal("restart-fenced", "previous restart needs explicit recovery")
             if result_path.exists():
                 previous_result = _object(result_path)
@@ -2418,14 +2465,14 @@ def restart_codex(
             ):
                 raise Refusal("identity", "Codex supervisor or publisher changed")
             codex_relaunch_gate(session)
-            if check:
-                return _report("ready", local="VERIFIED")
-            if pre_signal is not None:
-                pre_signal()
             cwd = (
                 Path(psutil.Process(managed.supervisor_pid).cwd()) / (managed.metadata.get("worktree_dir") or "")
             ).resolve()
             codex_rollout_gate(cwd, identity.thread)
+            if check:
+                return _report("ready", local="VERIFIED")
+            if pre_signal is not None:
+                pre_signal()
             request = {
                 "version": 2,
                 "engine": "cx",
@@ -2459,7 +2506,14 @@ def restart_codex(
                 "reason": "interrupted",
             }
             _atomic_json(result_path, result)
+            pidfd = None
             try:
+                if sys.platform.startswith("linux"):
+                    if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+                        raise Refusal("no-mechanism", "a process-bound signal is unavailable")
+                    pidfd = os.pidfd_open(identity.pid, 0)
+                elif sys.platform != "darwin":
+                    raise Refusal("no-mechanism", "Codex signalling is unsupported on this platform")
                 recheck()
                 if (
                     codex_managed_gate(identity, settings) != managed
@@ -2472,7 +2526,14 @@ def restart_codex(
                 recheck()
                 _record_codex_signal(request_path, request)
                 recheck()
-                os.kill(identity.pid, signal.SIGTERM)
+                if codex_host_evidence(command, identity) != old_publisher:
+                    raise Refusal("busy", "Codex idle and empty composer are not proved immediately before action")
+                if pidfd is not None:
+                    signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+                else:
+                    if psutil.Process(identity.pid).create_time() != identity.started_at:
+                        raise Refusal("identity", "Codex process changed before signal")
+                    os.kill(identity.pid, signal.SIGTERM)
                 report = verify_codex_replacement(
                     identity, old_publisher, managed, expected_version, command, settings["relaunch_timeout_seconds"]
                 )
@@ -2482,6 +2543,9 @@ def restart_codex(
                 report = _report(
                     "verification-failed", detail="Codex action or evidence became unavailable", local="FAILED"
                 )
+            finally:
+                if pidfd is not None:
+                    _close_pidfd(pidfd)
             succeeded = report["reason"] == "restarted"
             _atomic_json(result_path, {**result, "reason": report["reason"], "failed": not succeeded})
             _atomic_json(
@@ -2908,14 +2972,7 @@ def resolve_child_pin(session: str, engine: str, title: str = "") -> tuple[int, 
         if not path.exists():
             return 3, ""
         request = _object(path)
-        if (
-            engine == "cx"
-            and request.get("version") == 2
-            and request.get("engine") == "cx"
-            and request.get("session") == session
-            and request.get("status") == "retired"
-            and request.get("result") == "restarted"
-        ):
+        if engine == "cx" and _codex_authorization_retired(session, request):
             return 3, ""
         if request.get("engine", "c") != engine:
             return 1, ""
@@ -2934,6 +2991,29 @@ def child_pin(session: str, title: str) -> tuple[int, str]:
 
 def codex_child_pin(session: str) -> tuple[int, str]:
     return resolve_child_pin(session, "cx")
+
+
+def codex_launch_pin(session: str) -> tuple[int, str]:
+    """Resolve thread and version from the same unchanged authorization record."""
+    try:
+        path = state_paths(session)[2]
+        if not path.exists():
+            return 3, ""
+        request = _object(path)
+        if _codex_authorization_retired(session, request):
+            return 3, ""
+        status, thread = _codex_child_pin(session, request, path)
+        version = request.get("expected_version")
+        if (
+            status != 0
+            or _object(path) != request
+            or not isinstance(version, str)
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version)
+        ):
+            return 1, ""
+        return 0, f"{thread} {version}"
+    except (Refusal, OSError, ValueError, TypeError):
+        return 1, ""
 
 
 def observer_verdict(record: dict, command: list[str] | None) -> str:
@@ -4085,6 +4165,7 @@ def restart(
     expected_tmux_session: str | None = None,
     event_completion: bool = False,
     pre_signal: Callable[[], None] | None = None,
+    expected_codex_identity: CodexRestartIdentity | None = None,
 ) -> dict:
     """One command path; callers never acquire a lock on a helper's behalf.
 
@@ -4120,16 +4201,49 @@ def restart(
                 raise Refusal("no-mechanism", "Codex event completion is unavailable") from exc
             commands = load_commands(include_codex=True)
             identity = codex_restart_identity(codex_session)
+            if expected_codex_identity is not None and identity != expected_codex_identity:
+                raise Refusal("identity", "detached Codex target changed") from exc
             if not check and not detached and identity.pane == os.environ.get("TMUX_PANE"):
-                subprocess.Popen(
-                    [sys.executable, "-m", "ai_cli.main", "internal", "restart-detached", codex_session],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
-                return _report("detached")
-            return restart_codex(codex_session, settings, commands, check=check, pre_signal=pre_signal)
+                readiness = restart_codex(codex_session, settings, commands, check=True, expected_identity=identity)
+                if readiness["reason"] != "ready":
+                    return readiness
+                token = str(uuid.uuid4())
+                outcome_path = codex_detached_result_path(codex_session, token)
+                _atomic_json(outcome_path, _report("pending"))
+                try:
+                    subprocess.Popen(
+                        [
+                            sys.executable,
+                            "-m",
+                            "ai_cli.main",
+                            "internal",
+                            "restart-detached",
+                            codex_session,
+                            token,
+                            json.dumps(asdict(identity)),
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except OSError:
+                    failed = _report(
+                        "unavailable", detail="detached restart could not start", result_path=str(outcome_path)
+                    )
+                    _atomic_json(outcome_path, failed)
+                    return failed
+                return _report("detached", result_path=str(outcome_path))
+            return restart_codex(
+                codex_session,
+                settings,
+                commands,
+                check=check,
+                pre_signal=pre_signal,
+                expected_identity=expected_codex_identity,
+            )
+        if expected_codex_identity is not None:
+            raise Refusal("identity", "detached Codex target is now another client")
         session, pane = _pane(record)
         if expected_tmux_session is not None and session != expected_tmux_session:
             raise Refusal("target", "automatic target moved to another tmux session")
@@ -4255,12 +4369,12 @@ def dispatch_internal_restart(argv: list[str]) -> int:
 
     action = argv[0]
     if action == "codex-restart-pin" and argv[1:] == ["--probe"]:
-        out.raw(Untagged.INTERNAL_REPLY, "codex-restart-pin-v1")
+        out.raw(Untagged.INTERNAL_REPLY, "codex-restart-pin-v2")
         return 0
     if action == "codex-restart-pin" and len(argv) == 2:
-        status, thread = codex_child_pin(argv[1])
-        if thread:
-            out.raw(Untagged.INTERNAL_REPLY, thread)
+        status, pin = codex_launch_pin(argv[1])
+        if pin:
+            out.raw(Untagged.INTERNAL_REPLY, pin)
         return status
     if action == "restart-exec" and len(argv) >= 3:
         return exec_replacement(argv[1], argv[2:])
@@ -4277,6 +4391,17 @@ def dispatch_internal_restart(argv: list[str]) -> int:
         return status
     if action == "restart-detached" and len(argv) == 2:
         report = restart(argv[1], detached=True)
+        return 0 if report["reason"] == "restarted" else 1
+    if action == "restart-detached" and len(argv) == 4:
+        try:
+            path = codex_detached_result_path(argv[1], argv[2])
+            identity = CodexRestartIdentity(**json.loads(argv[3]))
+        except (ValueError, TypeError):
+            return 1
+        if identity.session != argv[1]:
+            return 1
+        report = restart(argv[1], detached=True, expected_codex_identity=identity)
+        _atomic_json(path, report)
         return 0 if report["reason"] == "restarted" else 1
     if action == "restart-auto" and len(argv) == 2:
         report = restart_auto(argv[1])

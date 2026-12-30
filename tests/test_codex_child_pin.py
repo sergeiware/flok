@@ -72,6 +72,13 @@ def test_receipt_allows_only_one_launch(world):
     assert restart.codex_child_pin("cx-example") == (1, "")
 
 
+def test_launch_pin_carries_the_exact_requested_version(world):
+    request, path = world
+    request["expected_version"] = "2.3.4"
+    path.write_text(json.dumps(request), encoding="utf-8")
+    assert restart.codex_launch_pin("cx-example") == (0, f"{THREAD} 2.3.4")
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -122,6 +129,15 @@ def test_verified_pin_never_returns_ordinary_fallback(world):
     request["generation"] = "different"
     path.write_text(json.dumps(request), encoding="utf-8")
     assert restart.codex_child_pin("cx-example") == (1, "")
+
+
+def test_legacy_verified_journal_with_matching_durable_result_is_retired(world):
+    request, path = world
+    request.update(status="verified", result="restarted")
+    path.write_text(json.dumps(request), encoding="utf-8")
+    result_path = restart.state_paths("cx-example")[1]
+    result_path.write_text(json.dumps({"session_id": THREAD, "reason": "restarted", "failed": False}))
+    assert restart.codex_child_pin("cx-example") == (3, "")
 
 
 def test_signalled_pin_refuses_a_changed_publisher_or_thread(world):

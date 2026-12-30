@@ -3,6 +3,7 @@
 import contextlib
 import json
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -24,6 +25,7 @@ def world(tmp_path, monkeypatch):
     managed = restart.Managed("cx-example", "%42", "gen", 789, birth, 456, birth, birth, script, "supervisor", {})
     publisher = restart.CodexPublisherEvidence("publisher-old", "1.0.0")
     sent = []
+    monkeypatch.setattr(restart.sys, "platform", "linux")
     monkeypatch.setattr(restart.config, "get_xdg_state_home", lambda: tmp_path)
     monkeypatch.setattr(restart, "_signal_supported", lambda: True)
     monkeypatch.setattr(restart, "codex_restart_identity", lambda _: identity)
@@ -37,6 +39,11 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(restart, "_identity", lambda _: birth)
     monkeypatch.setattr(restart.psutil, "Process", lambda _: SimpleNamespace(cwd=lambda: str(tmp_path)))
     monkeypatch.setattr(restart.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    monkeypatch.setattr(restart.os, "pidfd_open", lambda *_: 72, raising=False)
+    monkeypatch.setattr(restart, "_close_pidfd", lambda _fd: None)
+    monkeypatch.setattr(
+        restart.signal, "pidfd_send_signal", lambda _fd, sig: restart.os.kill(identity.pid, sig), raising=False
+    )
 
     @contextlib.contextmanager
     def fence(*_):
@@ -89,6 +96,45 @@ def test_unreadable_rollout_refuses_before_signal(world, monkeypatch):
     result = restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})
     assert result["reason"] != "restarted"
     assert not sent
+
+
+def test_idle_proof_is_last_check_before_signal(world, monkeypatch):
+    identity, settings, _ = world
+    events = []
+    publisher = restart.CodexPublisherEvidence("publisher-old", "1.0.0")
+    monkeypatch.setattr(restart, "codex_host_evidence", lambda *_: events.append("idle") or publisher)
+    monkeypatch.setattr(restart, "codex_rollout_gate", lambda *_: events.append("rollout"))
+    monkeypatch.setattr(restart, "_record_codex_signal", lambda *_: events.append("journal"))
+    monkeypatch.setattr(restart.os, "kill", lambda *_: events.append("signal"))
+    monkeypatch.setattr(restart, "verify_codex_replacement", lambda *_: restart._report("restarted"))
+    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "restarted"
+    assert events[events.index("signal") - 1] == "idle"
+
+
+def test_linux_signal_uses_process_bound_handle(world, monkeypatch):
+    identity, settings, _ = world
+    events = []
+    monkeypatch.setattr(restart.sys, "platform", "linux")
+    monkeypatch.setattr(restart.os, "pidfd_open", lambda pid, flags: events.append(("open", pid)) or 72, raising=False)
+    monkeypatch.setattr(restart, "_close_pidfd", lambda fd: events.append(("close", fd)))
+    monkeypatch.setattr(
+        restart.signal, "pidfd_send_signal", lambda fd, sig: events.append(("signal", fd)), raising=False
+    )
+    monkeypatch.setattr(restart, "verify_codex_replacement", lambda *_: restart._report("restarted"))
+    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "restarted"
+    assert ("open", identity.pid) in events
+    assert ("signal", 72) in events
+    assert ("close", 72) in events
+
+
+def test_macos_refuses_changed_process_start_before_signal(world, monkeypatch, tmp_path):
+    identity, settings, sent = world
+    monkeypatch.setattr(restart.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        restart.psutil, "Process", lambda _: SimpleNamespace(cwd=lambda: str(tmp_path), create_time=lambda: 10.0)
+    )
+    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "identity"
+    assert sent == []
 
 
 @pytest.mark.parametrize("refusal", ["publisher", "managed", "adapter"])
@@ -200,6 +246,85 @@ def test_restart_routes_codex_without_changing_claude_check(world, monkeypatch, 
     monkeypatch.setattr(restart, "_pane", lambda _: ("c-example", "%88"))
     monkeypatch.setattr(restart, "_check", lambda record, *_: {"reason": record["name"]})
     assert restart.restart("c-example", check=True)["reason"] == "claude"
+
+
+def test_detached_codex_helper_receives_exact_identity(world, monkeypatch):
+    identity, settings, _ = world
+    monkeypatch.setattr(restart.config, "load_config", dict)
+    monkeypatch.setattr(restart.config, "read_restart_config", lambda _: settings)
+    monkeypatch.setattr(restart, "load_commands", dict)
+    monkeypatch.setattr(restart, "_codex_candidates", lambda _: [identity.session])
+    monkeypatch.setattr(
+        restart, "resolve_target", lambda _: (_ for _ in ()).throw(restart.Refusal("codex-restart-unavailable"))
+    )
+    monkeypatch.setenv("TMUX_PANE", identity.pane)
+    spawned = []
+    monkeypatch.setattr(restart.subprocess, "Popen", lambda argv, **_: spawned.append(argv))
+    assert restart.restart(identity.session)["reason"] == "detached"
+    assert json.loads(spawned[0][-1]) == restart.asdict(identity)
+
+
+def test_detached_codex_helper_refuses_changed_identity(world, monkeypatch):
+    identity, settings, sent = world
+    monkeypatch.setattr(restart, "codex_restart_identity", lambda _: replace(identity, generation="different"))
+    result = restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]}, expected_identity=identity)
+    assert result["reason"] == "identity"
+    assert sent == []
+
+
+def test_detached_codex_helper_refuses_if_name_now_belongs_to_claude(world, monkeypatch, tmp_path):
+    identity, settings, _ = world
+    monkeypatch.setattr(restart.config, "load_config", dict)
+    monkeypatch.setattr(restart.config, "read_restart_config", lambda _: settings)
+    monkeypatch.setattr(restart, "load_commands", dict)
+    monkeypatch.setattr(restart, "resolve_target", lambda _: (tmp_path, {"name": "different-client"}))
+    monkeypatch.setattr(restart, "_pane", lambda _: (identity.session, identity.pane))
+    monkeypatch.setattr(restart, "_check", lambda *_: restart._report("ready"))
+    result = restart.restart(identity.session, check=True, detached=True, expected_codex_identity=identity)
+    assert result["reason"] == "identity"
+
+
+def test_detach_refuses_missing_idle_proof_without_spawning(world, monkeypatch):
+    identity, settings, _ = world
+    monkeypatch.setattr(restart.config, "load_config", dict)
+    monkeypatch.setattr(restart.config, "read_restart_config", lambda _: settings)
+    monkeypatch.setattr(restart, "load_commands", dict)
+    monkeypatch.setattr(restart, "_codex_candidates", lambda _: [identity.session])
+    monkeypatch.setattr(
+        restart, "resolve_target", lambda _: (_ for _ in ()).throw(restart.Refusal("codex-restart-unavailable"))
+    )
+    monkeypatch.setattr(restart, "codex_host_evidence", lambda *_: None)
+    monkeypatch.setenv("TMUX_PANE", identity.pane)
+    spawned = []
+    monkeypatch.setattr(restart.subprocess, "Popen", lambda argv, **_: spawned.append(argv))
+    assert restart.restart(identity.session)["reason"] == "busy"
+    assert not spawned
+
+
+def test_detached_codex_outcome_is_written_to_announced_path(world, monkeypatch):
+    identity, _, _ = world
+    monkeypatch.setattr(restart, "restart", lambda *_args, **_kwargs: restart._report("busy"))
+    request_id = "11111111-1111-4111-8111-111111111111"
+    args = ["restart-detached", identity.session, request_id, json.dumps(restart.asdict(identity))]
+    assert restart.dispatch_internal_restart(args) == 1
+    path = restart.state_paths(identity.session)[1].parent / f"{identity.session}.{request_id}.detached.json"
+    assert json.loads(path.read_text())["reason"] == "busy"
+
+
+def test_detached_spawn_failure_is_recorded(world, monkeypatch):
+    identity, settings, _ = world
+    monkeypatch.setattr(restart.config, "load_config", dict)
+    monkeypatch.setattr(restart.config, "read_restart_config", lambda _: settings)
+    monkeypatch.setattr(restart, "load_commands", dict)
+    monkeypatch.setattr(restart, "_codex_candidates", lambda _: [identity.session])
+    monkeypatch.setattr(
+        restart, "resolve_target", lambda _: (_ for _ in ()).throw(restart.Refusal("codex-restart-unavailable"))
+    )
+    monkeypatch.setenv("TMUX_PANE", identity.pane)
+    monkeypatch.setattr(restart.subprocess, "Popen", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError()))
+    result = restart.restart(identity.session)
+    assert result["reason"] == "unavailable"
+    assert json.loads(Path(result["result_path"]).read_text())["reason"] == "unavailable"
 
 
 def test_crash_after_signal_recovers_by_verifying_without_second_signal(world, monkeypatch):

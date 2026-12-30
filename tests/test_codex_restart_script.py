@@ -22,9 +22,15 @@ def test_generated_supervisor_parses_and_contains_client_specific_pins(engine, t
     assert 'while [[ "$engine" == "c" && -e "$_restart_request" ]]' in script
     assert 'while [[ "$engine" == "cx" && -e "$_restart_request" ]]' in script
     assert '--expected-thread "$_codex_thread"' in script
-    assert '[[ -n "${_codex_thread:-}" ]] || exit 78' in script
+    assert '--expected-version "$_codex_version"' in script
+    assert '[[ -n "${_codex_thread:-}" && -n "${_codex_version:-}" ]] || exit 78' in script
 
 
 def test_pinned_codex_launch_never_starts_the_namer():
     script = get_engine_script("cx", "example", "cx-example", "cx-", "example")
     assert 'if ! ${_restart_requested:-false} && [[ -z "$(ai internal resolve-codex-session' in script
+
+
+def test_pinned_codex_launch_does_not_forward_a_prompt():
+    script = get_engine_script("cx", "example", "cx-example", "cx-", "example")
+    assert "elif ! ${_restart_requested:-false} && [[ $# -gt 0 ]]; then" in script

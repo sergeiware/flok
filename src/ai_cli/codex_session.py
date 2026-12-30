@@ -975,6 +975,7 @@ def main(argv: list[str] | None = None) -> int:
                 raw = raw[:sep]
             start_fresh = None
             expected_thread = None
+            expected_version = None
             sandbox = False
             headless = False
             if len(raw) < 6 or raw[0] not in {"prepare", "launch"}:
@@ -989,6 +990,9 @@ def main(argv: list[str] | None = None) -> int:
                     idx += 2
                 elif tok == "--expected-thread" and idx + 1 < len(rest) and expected_thread is None:
                     expected_thread = rest[idx + 1]
+                    idx += 2
+                elif tok == "--expected-version" and idx + 1 < len(rest) and expected_version is None:
+                    expected_version = rest[idx + 1]
                     idx += 2
                 elif tok in {"-s", "--sandbox"}:
                     sandbox = True
@@ -1007,6 +1011,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise IdentityError("Codex writer exec identity unsupported on this platform")
             version = subprocess.run(["codex", "--version"], capture_output=True, text=True, check=False, timeout=10)
             match = re.fullmatch(r"codex-cli ([0-9.]+)\s*", version.stdout) if version.returncode == 0 else None
+            if expected_version is not None and (not match or match[1] != expected_version):
+                raise IdentityError("pinned Codex version does not match the launch environment")
             session_name = os.environ.get(SESSION_NAME_ENV, "").strip() or None
             perm_flags = codex_permission_flags(sandbox=sandbox, extra_args=extra_args)
             workspace = (
@@ -1062,7 +1068,7 @@ def main(argv: list[str] | None = None) -> int:
                     command = ["codex", "-c", config, *UPDATE_CHECK_OFF, *local_permissions, *model_flags]
                     command.extend(["resume", *own, target] if target != "new" else own)
                     command.extend(effective_extra)
-                    prompt = _take_prompt()
+                    prompt = _take_prompt() if expected_thread is None else None
                     if prompt:
                         command.append(prompt)
                 # POSIX exec preserves pid and birth marker, including through
