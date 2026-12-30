@@ -14,17 +14,25 @@ def world(tmp_path, monkeypatch):
     identity = restart.CodexRestartIdentity("cx-example", "%42", "thread", "gen", 123, 9.0)
     script = tmp_path / "sessions" / "cx-example.sh"
     script.parent.mkdir()
-    script.write_text("known supervisor", encoding="utf-8")
+    script.write_text("ai internal codex-restart-pin", encoding="utf-8")
     meta = {"engine": "cx", "session": "cx-example"}
     (tmp_path / "session-meta-cx-example.json").write_text(json.dumps(meta), encoding="utf-8")
     child = SimpleNamespace(pid=456, ppid=lambda: 789, cmdline=lambda: ["sh", "--ai-cli-child-body"])
     supervisor = SimpleNamespace(pid=789, ppid=lambda: 1)
-    agent = SimpleNamespace(create_time=lambda: 9.0, status=lambda: "running", parents=lambda: [child, supervisor])
+    agent = SimpleNamespace(
+        create_time=lambda: 9.0,
+        status=lambda: "running",
+        parents=lambda: [child, supervisor],
+        cwd=lambda: str(tmp_path),
+    )
     monkeypatch.setattr(restart.psutil, "Process", lambda _: agent)
     monkeypatch.setattr(restart.config, "get_xdg_state_home", lambda: tmp_path)
     monkeypatch.setattr(restart, "_run", lambda _: f"cx-example\t%42\t789\tgen\t/bin/sh {script}")
-    monkeypatch.setattr(restart, "_script_source", lambda *_: "known supervisor")
-    monkeypatch.setattr(engine_command, "_engine_script_from_meta", lambda *_args, **_kwargs: "known supervisor")
+    monkeypatch.setattr(restart, "_script_source", lambda *_: "ai internal codex-restart-pin")
+    monkeypatch.setattr(
+        engine_command, "_engine_script_from_meta", lambda *_args, **_kwargs: "ai internal codex-restart-pin"
+    )
+    monkeypatch.setattr(restart, "_restart_pin_gate", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(restart, "_identity", lambda pid: f"birth-{pid}")
     return identity, agent, child, meta, tmp_path
 

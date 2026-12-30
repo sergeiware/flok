@@ -114,6 +114,9 @@ INTERNAL_ACTIONS: dict[str, InternalAction] = {
         "<tmux_session> <title> | --probe",
         "Resolve the transcript a restarting child resumes; --probe prints the protocol this build speaks",
     ),
+    "codex-restart-pin": InternalAction(
+        "<tmux_session> | --probe", "Resolve the exact thread for a fenced Codex restart"
+    ),
     "restart-remedy": InternalAction("<tmux_session>", "Print the remedy for a fenced restart"),
     "restore-transcript": InternalAction("<session_id>", "Restore an archived Claude Code transcript"),
     "resume-reconnect": InternalAction(

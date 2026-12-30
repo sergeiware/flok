@@ -257,9 +257,24 @@ def _dispatch_internal(argv: list[str]) -> None:
 
         _out.raw(Untagged.INTERNAL_REPLY, json.dumps(hook_contract(), sort_keys=True))
         sys.exit(0)
-    if action in ("restart-pin", "restart-detached", "restart-auto", "restart-remedy", "restart-exec"):
+    if action in (
+        "restart-pin",
+        "codex-restart-pin",
+        "restart-detached",
+        "restart-auto",
+        "restart-remedy",
+        "restart-exec",
+    ):
         from . import session_restart
 
+        if action == "codex-restart-pin" and argv[1:] == ["--probe"]:
+            _out.raw(Untagged.INTERNAL_REPLY, "codex-restart-pin-v1")
+            sys.exit(0)
+        if action == "codex-restart-pin" and len(argv) == 2:
+            status, thread = session_restart.codex_child_pin(argv[1])
+            if thread:
+                _out.raw(Untagged.INTERNAL_REPLY, thread)
+            sys.exit(status)
         if action == "restart-exec" and len(argv) >= 3:
             sys.exit(session_restart.exec_replacement(argv[1], argv[2:]))
         if action == "restart-remedy" and len(argv) == 2:

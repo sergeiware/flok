@@ -1986,7 +1986,9 @@ def _tmux_pane_environment(session: str) -> dict[str, str]:
     return environment
 
 
-def _restart_pin_gate(supervisor: int, cwd: Path, session: str) -> None:
+def _restart_pin_gate(
+    supervisor: int, cwd: Path, session: str, *, action: str = "restart-pin", protocol: str = RESTART_PIN_PROTOCOL
+) -> None:
     """Probe the helper the replacement child inherits, not the caller's install."""
     try:
         environment = psutil.Process(supervisor).environ()
@@ -2006,7 +2008,7 @@ def _restart_pin_gate(supervisor: int, cwd: Path, session: str) -> None:
         if executable is None:
             raise Refusal("supervisor-upgrade-required", "supervisor ai executable unavailable")
         result = subprocess.run(
-            [executable, "internal", "restart-pin", "--probe"],
+            [executable, "internal", action, "--probe"],
             cwd=cwd,
             env=environment,
             capture_output=True,
@@ -2015,7 +2017,7 @@ def _restart_pin_gate(supervisor: int, cwd: Path, session: str) -> None:
             check=False,
             timeout=15,
         )
-        if result.returncode or result.stdout.strip() != RESTART_PIN_PROTOCOL:
+        if result.returncode or result.stdout.strip() != protocol:
             raise Refusal("supervisor-upgrade-required", "supervisor ai lacks restart-pin support")
     # SystemError: psutil on macOS reads the environment through sysctl KERN_PROCARGS2,
     # which can raise it; an unreadable supervisor environment proves no restart pin.
@@ -2163,6 +2165,12 @@ def codex_managed_gate(identity: CodexRestartIdentity, settings: dict) -> Manage
         running = (_script_source(supervisor, script), _script_source(child.pid, script))
         if not all(_compatible(text, expected) for text in (source, *running)):
             raise Refusal("supervisor-upgrade-required", "unknown running supervisor or child program")
+        if not all("ai internal codex-restart-pin" in text for text in (source, *running)):
+            raise Refusal("supervisor-upgrade-required", "running Codex supervisor lacks pinned restart support")
+        child_cwd = (Path(psutil.Process(supervisor).cwd()) / (metadata.get("worktree_dir") or "")).resolve()
+        _restart_pin_gate(
+            supervisor, child_cwd, identity.session, action="codex-restart-pin", protocol="codex-restart-pin-v1"
+        )
         return Managed(
             identity.session,
             identity.pane,
