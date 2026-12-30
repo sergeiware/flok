@@ -127,17 +127,40 @@ def test_engine_receives_extra_args_and_launch_recipe_replays_them(launch, engin
 
 
 @pytest.mark.real_tmux
-@pytest.mark.parametrize(("engine", "metadata_key"), [("c", "claude_args"), ("cx", "codex_args"), ("p", "pi_args")])
+@pytest.mark.parametrize(
+    ("engine", "metadata_key", "pinned"),
+    [("c", "claude_args", False), ("cx", "codex_args", False), ("p", "pi_args", False), ("cx", "codex_args", True)],
+)
 @pytest.mark.parametrize("regenerate", [False, True], ids=["persistent", "regenerated"])
-def test_supervisor_starts_engine_and_recovers_args(launch, tmp_path, monkeypatch, engine, metadata_key, regenerate):
+def test_supervisor_starts_engine_and_recovers_args(
+    launch, tmp_path, monkeypatch, engine, metadata_key, pinned, regenerate
+):
+    python = sys.executable
+    if pinned:
+        trampoline = tmp_path / "pin-trampoline"
+        trampoline.write_text(
+            f"#!{python}\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "if sys.argv[1:4] == ['-m', 'ai_cli.codex_session', 'launch']:\n"
+            f"    Path({str(tmp_path / 'engine-argv.json')!r}).write_text(json.dumps(sys.argv[4:]))\n"
+            "else:\n"
+            f"    os.execv({python!r}, [{python!r}, *sys.argv[1:]])\n"
+        )
+        trampoline.chmod(0o700)
+        monkeypatch.setattr(sys, "executable", str(trampoline))
     command, started, tools = launch(engine)
     script = Path(command[-1])
     session = f"{engine}-{TITLE}"
     meta = config.get_xdg_state_home() / f"session-meta-{session}.json"
+    if pinned:
+        request = meta.parent / "restart-session" / f"{session}.request.json"
+        request.parent.mkdir(parents=True, exist_ok=True)
+        request.write_text("{}")
     generation = tmp_path / "generation.json"
     ai = tools / "ai"
     ai.write_text(
-        f"#!{sys.executable}\n"
+        f"#!{python}\n"
         "import os, sys\n"
         "from pathlib import Path\n"
         "args = sys.argv[1:]\n"
@@ -148,6 +171,8 @@ def test_supervisor_starts_engine_and_recovers_args(launch, tmp_path, monkeypatc
         "    print('unknown')\n"
         "elif args[:2] == ['internal', 'acquire-generation-lease']:\n"
         "    sys.exit(1)\n"
+        "elif args[:2] == ['internal', 'codex-restart-pin']:\n"
+        "    print('fixture-thread 0.172.0')\n"
     )
     tmux = tools / "tmux"
     tmux.write_text("#!/bin/sh\nexit 0\n")
@@ -175,7 +200,8 @@ def test_supervisor_starts_engine_and_recovers_args(launch, tmp_path, monkeypatc
             generation.rename(tmp_path / "original-generation.json")
             if engine == "cx":
                 metadata[metadata_key] = ["--event-completion", *metadata[metadata_key]]
-                script.with_suffix(".codex.json").rename(tmp_path / "original-codex-slot.json")
+                if not pinned:
+                    script.with_suffix(".codex.json").rename(tmp_path / "original-codex-slot.json")
             meta.write_text(json.dumps(metadata))
             old = script.stat()
             script.rename(tmp_path / "original-script.sh")
@@ -201,7 +227,15 @@ def test_supervisor_starts_engine_and_recovers_args(launch, tmp_path, monkeypatc
     assert code == 0, out + err
     assert recovered["extra_args"] == EXTRA
     assert recovered["argv"][-(len(EXTRA) + 1) :] == ["--", *EXTRA]
-    if engine == "c":
+    if pinned:
+        assert delivered[-(len(EXTRA) + 1) :] == ["--", *EXTRA]
+        assert delivered[-(len(EXTRA) + 5) : -(len(EXTRA) + 1)] == [
+            "--expected-thread",
+            "fixture-thread",
+            "--expected-version",
+            "0.172.0",
+        ]
+    elif engine == "c":
         model = delivered.index("--model")
         name = delivered.index("--name")
         separator = delivered.index("--")

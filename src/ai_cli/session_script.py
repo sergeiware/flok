@@ -2347,6 +2347,24 @@ with open(path, 'w') as f:
       bg_target=""
       _restart_fenced=false
       _restart_request="$_ai_state_dir/restart-session/$tmux_session.request.json"
+      _codex_thread=""
+      _codex_version=""
+      while [[ "$engine" == "cx" && -e "$_restart_request" ]]; do
+        _codex_pin=$(ai internal codex-restart-pin "$tmux_session")
+        _pin_status=$?
+        read -r _codex_thread _codex_version <<< "$_codex_pin"
+        if [[ $_pin_status -eq 0 && -n "$_codex_thread" && -n "$_codex_version" ]]; then
+          _restart_requested=true
+          break
+        elif [[ $_pin_status -eq 3 ]]; then
+          break
+        fi
+        if ! $_restart_fenced; then
+          _ai_emit warning session "Codex restart request fenced; the pinned thread could not be verified"
+          _restart_fenced=true
+        fi
+        sleep 5
+      done
       while [[ "$engine" == "c" && -e "$_restart_request" ]]; do
         matched_file=$(ai internal restart-pin "$tmux_session" "$ai_name")
         _pin_status=$?
@@ -2503,6 +2521,10 @@ with open(path, 'w') as f:
     # END PROJECT ENV
 
     # BEGIN CODEX THREAD
+      if [[ "$engine" == "cx" && -f "$prompt_file" ]] && ${{_restart_requested:-false}}; then
+        _ai_emit warning session "Codex restart fenced: a pending launch prompt must be handled first"
+        exit 78
+      fi
       # Codex resumes the thread its slot record confirmed, else the thread that carries
       # this session's name (ai_cli.codex_session). A launch with no named thread is named
       # once: `/rename $ai_name` is typed after Codex starts, and a waiting resume prompt is
@@ -2525,14 +2547,20 @@ with open(path, 'w') as f:
         # when the app-server it runs under inherited a pane that has since closed.
         {codex_attended}(ai internal bind-codex-pane "${{TMUX_PANE:-}}" "$ai_name" >/dev/null 2>&1 || true) &
         if [[ $# -gt 0 ]]; then printf '%s' "$1" > "$prompt_file.codex"; fi
-        if {codex_attended}[[ -z "$(ai internal resolve-codex-session "$ai_name" 2>/dev/null)" ]]; then
+        if {codex_attended}! ${{_restart_requested:-false}} && [[ -z "$(ai internal resolve-codex-session "$ai_name" 2>/dev/null)" ]]; then
           local _cx_namer=(ai internal name-codex-session "$tmux_session" "$ai_name")
           if [[ $# -gt 0 ]]; then _cx_namer+=(--prompt-file "$prompt_file.codex"); fi
           ({LAUNCH_LOG_ENV}="$_ai_launch_log" "${{_cx_namer[@]}}" >/dev/null 2>&1 || true) &
-        elif [[ $# -gt 0 ]]; then
+        elif ! ${{_restart_requested:-false}} && [[ $# -gt 0 ]]; then
           export AI_CLI_CODEX_PROMPT_FILE="$prompt_file.codex"
         fi
-{_codex_publisher_start}        run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}{" --sandbox" if sandbox else ""}{codex_headless_token}{codex_extra_tokens}
+{_codex_publisher_start}        if ${{_restart_requested:-false}}; then
+          unset AI_CLI_CODEX_PROMPT_FILE
+          [[ -n "${{_codex_thread:-}}" && -n "${{_codex_version:-}}" ]] || exit 78
+          run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}{" --sandbox" if sandbox else ""}{codex_headless_token} --expected-thread "$_codex_thread" --expected-version "$_codex_version"{codex_extra_tokens}
+        else
+          run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}{" --sandbox" if sandbox else ""}{codex_headless_token}{codex_extra_tokens}
+        fi
 {_codex_publisher_end}        if [[ -n "${{AI_CLI_CODEX_PROMPT_FILE:-}}" ]]; then rm -f "$AI_CLI_CODEX_PROMPT_FILE"; unset AI_CLI_CODEX_PROMPT_FILE; fi
         if [[ "${{agent_exit_code:-0}}" == 76 ]]; then exit 76; fi
       }}
