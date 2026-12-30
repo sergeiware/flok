@@ -2252,6 +2252,34 @@ def codex_managed_gate(identity: CodexRestartIdentity, settings: dict) -> Manage
         raise Refusal("supervisor-upgrade-required", "Codex supervisor compatibility cannot be established") from exc
 
 
+def codex_relaunch_gate(session: str) -> None:
+    """Prove the supervisor is allowed to launch the replacement after exit."""
+    from . import session_registry
+
+    try:
+        session_run_state.can_begin(session)
+        rows = [
+            row
+            for row in session_registry.load_registry()["sessions"]
+            if row.get("kind") == "local" and row.get("name") == session
+        ]
+        if (
+            len(rows) != 1
+            or session_run_state.stops_restart_after_exit(rows[0])
+            or not config.auto_restart_enabled(config.config_file_text())
+        ):
+            raise ValueError("relaunch policy does not permit restart")
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        session_registry.RegistryError,
+        portalocker.exceptions.LockException,
+    ) as exc:
+        raise Refusal("no-boot-recipe", "Codex relaunch is not proved") from exc
+
+
 def restart_codex(
     session: str, settings: dict, commands: dict, *, check: bool = False, pre_signal: Callable[[], None] | None = None
 ) -> dict:
@@ -2263,11 +2291,6 @@ def restart_codex(
         command = commands.get("codex_idle") or []
         managed = codex_managed_gate(identity, settings)
         expected_version = codex_installed_version(managed)
-        if check:
-            with codex_host_fence(identity, command):
-                if codex_managed_gate(identity, settings) != managed:
-                    raise Refusal("identity", "Codex supervisor changed")
-                return _report("ready", local="VERIFIED")
         old_publisher = codex_host_evidence(command, identity)
         if old_publisher is None:
             raise Refusal("busy", "Codex idle, composer and publisher are not proved")
@@ -2293,6 +2316,9 @@ def restart_codex(
                 or codex_host_evidence(command, identity) != old_publisher
             ):
                 raise Refusal("identity", "Codex supervisor or publisher changed")
+            codex_relaunch_gate(session)
+            if check:
+                return _report("ready", local="VERIFIED")
             if pre_signal is not None:
                 pre_signal()
             cwd = (
@@ -2339,6 +2365,7 @@ def restart_codex(
                     or codex_installed_version(managed) != expected_version
                 ):
                     raise Refusal("identity", "Codex supervisor or publisher changed before action")
+                codex_relaunch_gate(session)
                 recheck()
                 os.kill(identity.pid, signal.SIGTERM)
                 report = verify_codex_replacement(

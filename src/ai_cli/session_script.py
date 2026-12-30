@@ -2340,13 +2340,12 @@ with open(path, 'w') as f:
       bg_target=""
       _restart_fenced=false
       _restart_request="$_ai_state_dir/restart-session/$tmux_session.request.json"
-      _codex_pin_args=()
+      _codex_thread=""
       while [[ "$engine" == "cx" && -e "$_restart_request" ]]; do
         _codex_thread=$(ai internal codex-restart-pin "$tmux_session")
         _pin_status=$?
         if [[ $_pin_status -eq 0 && -n "$_codex_thread" ]]; then
           _restart_requested=true
-          _codex_pin_args=(--expected-thread "$_codex_thread")
           break
         elif [[ $_pin_status -eq 3 ]]; then
           break
@@ -2513,7 +2512,7 @@ with open(path, 'w') as f:
     # END PROJECT ENV
 
     # BEGIN CODEX THREAD
-      if [[ "$engine" == "cx" && -f "$prompt_file" ]] && $_restart_requested; then
+      if [[ "$engine" == "cx" && -f "$prompt_file" ]] && ${{_restart_requested:-false}}; then
         _ai_emit warning session "Codex restart fenced: a pending launch prompt must be handled first"
         exit 78
       fi
@@ -2546,7 +2545,12 @@ with open(path, 'w') as f:
         elif [[ $# -gt 0 ]]; then
           export AI_CLI_CODEX_PROMPT_FILE="$prompt_file.codex"
         fi
-{_codex_publisher_start}        run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"} "${{_codex_pin_args[@]}}"{" --sandbox" if sandbox else ""}{codex_headless_token}{codex_extra_tokens}
+{_codex_publisher_start}        if ${{_restart_requested:-false}}; then
+          [[ -n "${{_codex_thread:-}}" ]] || exit 78
+          run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}{" --sandbox" if sandbox else ""}{codex_headless_token} --expected-thread "$_codex_thread"{codex_extra_tokens}
+        else
+          run_agent {shlex.quote(sys.executable)} -m ai_cli.codex_session launch "$_ai_state_dir/sessions/$tmux_session.codex.json" "$PWD" "$tmux_session" "$first_run" {"paired-host-tmux" if is_remote else "local-tmux"}{" --sandbox" if sandbox else ""}{codex_headless_token}{codex_extra_tokens}
+        fi
 {_codex_publisher_end}        if [[ -n "${{AI_CLI_CODEX_PROMPT_FILE:-}}" ]]; then rm -f "$AI_CLI_CODEX_PROMPT_FILE"; unset AI_CLI_CODEX_PROMPT_FILE; fi
         if [[ "${{agent_exit_code:-0}}" == 76 ]]; then exit 76; fi
       }}

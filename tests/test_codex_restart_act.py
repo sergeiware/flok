@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from ai_cli import session_registry
 from ai_cli import session_restart as restart
 from ai_cli.process_probe import ProcessIdentity
 
@@ -25,6 +26,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(restart, "codex_restart_identity", lambda _: identity)
     monkeypatch.setattr(restart, "codex_managed_gate", lambda *_: managed)
     monkeypatch.setattr(restart, "codex_installed_version", lambda _: "2.0.0")
+    monkeypatch.setattr(restart, "codex_relaunch_gate", lambda _: None)
     monkeypatch.setattr(restart, "codex_host_evidence", lambda *_: publisher)
     monkeypatch.setattr(restart, "_identity", lambda _: birth)
     monkeypatch.setattr(restart.psutil, "Process", lambda _: SimpleNamespace(cwd=lambda: str(tmp_path)))
@@ -96,6 +98,38 @@ def test_final_guard_refusal_never_signals(world, monkeypatch):
     monkeypatch.setattr(restart, "codex_host_fence", fence)
     assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "busy"
     assert sent == []
+
+
+def test_check_refuses_a_previously_failed_attempt(world):
+    identity, settings, _ = world
+    _, _, request = restart.state_paths(identity.session)
+    request.parent.mkdir(parents=True)
+    request.write_text(json.dumps({"status": "failed"}), encoding="utf-8")
+    assert (
+        restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]}, check=True)["reason"]
+        == "restart-fenced"
+    )
+
+
+@pytest.mark.parametrize("failure", ["never", "disabled", "ambiguous", "recipe"])
+def test_relaunch_policy_uncertainty_is_refused(monkeypatch, failure):
+    row = {"kind": "local", "name": "cx-example", "relaunch": "auto"}
+    rows = [row]
+    monkeypatch.setattr(restart.session_run_state, "can_begin", lambda _: None)
+    monkeypatch.setattr(session_registry, "load_registry", lambda: {"sessions": rows})
+    monkeypatch.setattr(restart.config, "auto_restart_enabled", lambda _: failure != "disabled")
+    if failure == "never":
+        row["relaunch"] = "never"
+    elif failure == "ambiguous":
+        rows.append(row.copy())
+    elif failure == "recipe":
+
+        def refuse(_):
+            raise ValueError("unavailable")
+
+        monkeypatch.setattr(restart.session_run_state, "can_begin", refuse)
+    with pytest.raises(restart.Refusal, match="no-boot-recipe"):
+        restart.codex_relaunch_gate("cx-example")
 
 
 def test_verification_requires_new_publisher_and_supervisor_ownership(world, monkeypatch, tmp_path):

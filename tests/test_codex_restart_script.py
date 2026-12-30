@@ -13,5 +13,5 @@ def test_generated_supervisor_parses_and_contains_client_specific_pins(engine):
     assert subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, check=False).returncode == 0
     assert 'while [[ "$engine" == "c" && -e "$_restart_request" ]]' in script
     assert 'while [[ "$engine" == "cx" && -e "$_restart_request" ]]' in script
-    assert '_codex_pin_args=(--expected-thread "$_codex_thread")' in script
-    assert '"${_codex_pin_args[@]}"' in script
+    assert '--expected-thread "$_codex_thread"' in script
+    assert '[[ -n "${_codex_thread:-}" ]] || exit 78' in script
