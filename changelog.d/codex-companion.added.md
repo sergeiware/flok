@@ -1,0 +1,1 @@
+- New Codex terminal sessions open a Beads board in a lower tmux pane when the launcher is available. Disable it with `[codex_companion] enabled = false`, or set a host override under `[codex_companion.hosts.<host>]`.

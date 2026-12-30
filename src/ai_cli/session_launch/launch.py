@@ -48,7 +48,7 @@ from ..git_repair import (
     sync_worktree_branch,
     unmerged_paths,
 )
-from ..launch_logging import AGENT_DIAGNOSTIC_ENV, SESSION_LAUNCH_LOG_ENV, LaunchLog, record_identity
+from ..launch_logging import AGENT_DIAGNOSTIC_ENV, LAUNCH_LOG_ENV, SESSION_LAUNCH_LOG_ENV, LaunchLog, record_identity
 from ..launch_reporter import LaunchReporter
 from ..output import Tag
 from . import agy_once as _agy_once
@@ -1976,9 +1976,15 @@ def _launch_once(
         )
         if engine == "cx":
             _terminal._name_new_codex_session(command, ai_name, reporter, tmux_target=session_id, fifo=None)
-    once_pane_cmd = cd_prefix + _session_launch_state.single_run_shell(
+    once_pane_cmd = _session_launch_state.single_run_shell(
         session_id, command if replay_bare else [*_direnv, *command], launch_log_path, probe=probe
     )
+    if engine == "cx" and not replay_bare:
+        companion = shlex.join([sys.executable, "-m", "ai_cli.main", "internal", "codex-companion"])
+        once_pane_cmd = (
+            f"{{ {LAUNCH_LOG_ENV}={shlex.quote(launch_log_path or '')} {companion} || true; {once_pane_cmd}; }}"
+        )
+    once_pane_cmd = cd_prefix + once_pane_cmd
     if engine == "g":
         if detached and _session_registry._local_session_alive(session_id) is not False:
             raise RuntimeError("session already exists or tmux could not be checked")

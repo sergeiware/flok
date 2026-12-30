@@ -1214,6 +1214,46 @@ def read_codex_headless_enabled(config: dict) -> bool:
     return enabled
 
 
+def read_codex_companion_launcher(config: dict) -> Path | None:
+    """Resolve the enabled companion launcher, applying the current machine's settings."""
+    section = config.get("codex_companion", {})
+    if not isinstance(section, dict):
+        raise ValueError("codex_companion must be a table")
+    hosts = section.get("hosts", {})
+    if not isinstance(hosts, dict):
+        raise ValueError("codex_companion.hosts must be a table")
+    host = hosts.get(detect_machine_profile(config)["host_id"], {}) if hosts else {}
+    if not isinstance(host, dict):
+        raise ValueError("the codex_companion host override must be a table")
+    enabled = host.get("enabled", section.get("enabled", True))
+    if not isinstance(enabled, bool):
+        raise ValueError("codex_companion.enabled must be true or false")
+    if not enabled:
+        return None
+
+    override = host.get("launcher", section.get("launcher", ""))
+    if not isinstance(override, str):
+        raise ValueError("codex_companion.launcher must be a path")
+    if override:
+        launcher = Path(override).expanduser()
+        if not launcher.is_absolute():
+            raise ValueError("codex_companion.launcher must be an absolute path or start with ~/")
+    else:
+        projects = Path.home() / "projects"
+        relative = Path("apps/terminal/bin/launch.mjs")
+        launcher = projects / "magist" / relative
+        if not launcher.exists():
+            launcher = projects / "beads-ui" / relative
+    resolved = launcher.resolve()
+    if (
+        _strip_worktree_segments(launcher) is not None
+        or _strip_worktree_segments(resolved) is not None
+        or any(_linked_worktree_owner(parent) is not None for parent in resolved.parents if (parent / ".git").is_file())
+    ):
+        raise ValueError("the launcher is in a git worktree; use its main checkout")
+    return resolved
+
+
 def read_codex_sandbox_roots(config: dict) -> list[Path] | None:
     """Read the opt-in list of extra paths for a workspace-write Codex launch."""
     codex = config.get("codex", {})
@@ -1399,6 +1439,15 @@ require_remote_control = true
 # enabled = true
 
 [codex.publisher]
+
+[codex_companion]
+## Open the Beads board below a new Codex terminal pane.
+# enabled = true
+## Optional absolute or ~/ path to a launcher in a main checkout.
+# launcher = ""
+## Override enabled or launcher for this machine's [machine] host_id.
+# [codex_companion.hosts.my-host]
+# enabled = false
 
 [codex.sandbox]
 ## Extra writable paths for sandboxed Codex sessions, read on every launch.

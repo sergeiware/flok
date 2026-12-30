@@ -2593,6 +2593,7 @@ Machine-to-machine actions the session scripts, hooks and remote launches run. T
 | `ai internal background-hold-attempt-limit` | Print how many times a background attach may hold before it gives up |
 | `ai internal bind-codex-pane <pane> <ai_name>` | Record the tmux pane a Codex session runs in |
 | `ai internal cleanup-session-files <ai_name>` | Remove the icon and badge files a session left behind |
+| `ai internal codex-companion` | Launch the Beads board for the calling Codex terminal pane |
 | `ai internal codex-headless-check [codex_args...]` | Exit 0 when a detached Codex session can run without its terminal UI, else say why not |
 | `ai internal codex-hook-contract` | Print the Codex hook contract this build expects, as JSON |
 | `ai internal codex-publisher monitor <tmux_session> <wrapper_pid> <launch_id>` | Run the Codex notification publisher for one session wrapper |

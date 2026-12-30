@@ -132,6 +132,15 @@ require_remote_control = true
 
 [codex.publisher]
 
+[codex_companion]
+## Open the Beads board below a new Codex terminal pane.
+# enabled = true
+## Optional absolute or ~/ path to a launcher in a main checkout.
+# launcher = ""
+## Override enabled or launcher for this machine's [machine] host_id.
+# [codex_companion.hosts.my-host]
+# enabled = false
+
 [codex.sandbox]
 ## Extra writable paths for sandboxed Codex sessions, read on every launch.
 ## Use absolute paths or paths starting with ~/. The session checkout is added
