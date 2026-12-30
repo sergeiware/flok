@@ -12,6 +12,8 @@ from ai_cli import session_registry
 from ai_cli import session_restart as restart
 from ai_cli.process_probe import ProcessIdentity
 
+_REAL_INSTALLED_VERSION = restart.codex_installed_version
+
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
@@ -432,10 +434,13 @@ def test_expired_authorization_does_not_signal(world, monkeypatch):
 
     monkeypatch.setattr(restart, "codex_host_evidence", evidence)
     monkeypatch.setattr(restart, "verify_codex_replacement", lambda *_: restart._report("restarted"))
-    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] != "restarted"
+    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "expired"
     assert sent == []
+    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "restarted"
+    assert len(sent) == 1
 
 
+@pytest.mark.skipif(__import__("sys").platform == "win32", reason="Codex signalling is unsupported on Windows")
 def test_running_version_uses_project_direnv(monkeypatch, tmp_path):
     base = tmp_path / "base"
     project = tmp_path / "project"
@@ -445,18 +450,25 @@ def test_running_version_uses_project_direnv(monkeypatch, tmp_path):
         path.write_text(f"#!/bin/sh\necho codex-cli {version}\n")
         path.chmod(0o755)
     helper = base / "direnv"
-    helper.write_text("#!/bin/sh\nexit 0\n")
+    helper.write_text("placeholder")
     helper.chmod(0o755)
+    shell = base / "bash"
+    shell.write_text("placeholder")
+    shell.chmod(0o755)
     proc = SimpleNamespace(environ=lambda: {"PATH": str(base)}, cwd=lambda: str(tmp_path))
     monkeypatch.setattr(restart.psutil, "Process", lambda _: proc)
 
     def run(argv, **kwargs):
-        assert argv == [str(helper), "exec", str(tmp_path), "codex", "--version"]
-        assert kwargs["cwd"] == tmp_path
+        assert kwargs["env"]["AI_SESSION_NAME"] == "example"
+        if argv[0] == str(helper):
+            assert argv[1:] == ["export", "bash"]
+            return SimpleNamespace(returncode=0, stdout=f'export PATH="{project}:$PATH"\n')
+        assert argv == [str(shell)]
+        assert str(project) in kwargs["input"]
         return SimpleNamespace(returncode=0, stdout="codex-cli 2.0.0\n")
 
     monkeypatch.setattr(restart.subprocess, "run", run)
-    managed = SimpleNamespace(supervisor_pid=123, metadata={})
+    managed = SimpleNamespace(supervisor_pid=123, metadata={"ai_name": "example"})
     assert restart.codex_installed_version(managed) == "2.0.0"
 
 
@@ -502,3 +514,80 @@ def test_readme_documents_host_and_nonce_contract():
     )[0]
     for field in ("`--host`", "`--nonce`", "`host`", "`nonce`"):
         assert field in section
+
+
+def test_pre_signal_refusal_allows_retry(world, monkeypatch):
+    identity, settings, sent = world
+    publisher = restart.CodexPublisherEvidence("publisher-old", "1.0.0")
+    calls = [0]
+
+    def evidence(*_):
+        calls[0] += 1
+        return None if calls[0] == 3 else publisher
+
+    monkeypatch.setattr(restart, "codex_host_evidence", evidence)
+    monkeypatch.setattr(restart, "verify_codex_replacement", lambda *_: restart._report("restarted"))
+    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] != "restarted"
+    assert sent == []
+    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "restarted"
+    assert len(sent) == 1
+
+
+def test_signal_call_error_stays_fenced(world, monkeypatch):
+    identity, settings, _ = world
+
+    def fail(*_):
+        raise OSError("signal outcome unknown")
+
+    monkeypatch.setattr(restart.signal, "pidfd_send_signal", fail)
+    assert (
+        restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"]
+        == "verification-failed"
+    )
+    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "restart-fenced"
+
+
+def test_macos_expiry_during_identity_check_never_signals(world, monkeypatch, tmp_path):
+    identity, settings, sent = world
+    now = [100.0]
+    monkeypatch.setattr(restart.sys, "platform", "darwin")
+    monkeypatch.setattr(restart.time, "time", lambda: now[0])
+
+    def birth():
+        now[0] = 131.0
+        return identity.started_at
+
+    monkeypatch.setattr(
+        restart.psutil, "Process", lambda _: SimpleNamespace(cwd=lambda: str(tmp_path), create_time=birth)
+    )
+    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "expired"
+    assert sent == []
+
+
+def test_blocked_direnv_uses_base_version_through_restart(world, monkeypatch, tmp_path):
+    identity, settings, sent = world
+    base = tmp_path / "base"
+    base.mkdir()
+    for name in ("codex", "direnv", "bash"):
+        path = base / name
+        path.write_text("placeholder")
+        path.chmod(0o755)
+    proc = SimpleNamespace(environ=lambda: {"PATH": str(base)}, cwd=lambda: str(tmp_path))
+    monkeypatch.setattr(restart.psutil, "Process", lambda _: proc)
+    monkeypatch.setattr(restart, "codex_installed_version", _REAL_INSTALLED_VERSION)
+    managed = restart.codex_managed_gate(identity, settings)
+    managed.metadata["ai_name"] = "example"
+
+    def run(argv, **kwargs):
+        assert kwargs["env"]["AI_SESSION_NAME"] == "example"
+        if argv[0] == str(base / "direnv"):
+            assert argv[1:] == ["export", "bash"]
+            return SimpleNamespace(returncode=1, stdout="ignored")
+        assert argv == [str(base / "bash")]
+        assert kwargs["input"] == "\nexec codex --version\n"
+        return SimpleNamespace(returncode=0, stdout="codex-cli 2.0.0\n")
+
+    monkeypatch.setattr(restart.subprocess, "run", run)
+    monkeypatch.setattr(restart, "verify_codex_replacement", lambda *_: restart._report("restarted"))
+    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "restarted"
+    assert len(sent) == 1

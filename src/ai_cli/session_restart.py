@@ -138,7 +138,7 @@ def _codex_authorization_retired(session: str, request: dict) -> bool:
         request.get("version") == 2
         and request.get("engine") == "cx"
         and request.get("session") == session
-        and request.get("result") == "restarted"
+        and request.get("result") in ("restarted", "not-signalled")
     ):
         return False
     if request.get("status") == "retired":
@@ -436,20 +436,48 @@ def codex_installed_version(managed: Managed) -> str:
             Path(psutil.Process(managed.supervisor_pid).cwd()) / (managed.metadata.get("worktree_dir") or "")
         ).resolve()
         search = os.pathsep.join(str(cwd / entry) for entry in environment["PATH"].split(os.pathsep))
+        ai_name = managed.metadata.get("ai_name")
+        if not isinstance(ai_name, str) or not ai_name:
+            raise ValueError("session name unavailable")
+        environment["AI_SESSION_NAME"] = ai_name
         direnv = shutil.which("direnv", path=search)
-        executable = shutil.which("codex", path=search) if direnv is None else None
-        if direnv is None and executable is None:
-            raise ValueError("executable unavailable")
-        argv = [direnv, "exec", str(cwd), "codex", "--version"] if direnv else [executable, "--version"]
-        result = subprocess.run(
-            argv,
-            cwd=cwd,
-            env=environment,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10,
-        )
+        executable = shutil.which("codex", path=search)
+        if direnv:
+            shell = shutil.which("bash", path=search)
+            if not shell:
+                raise ValueError("launch shell unavailable")
+            exports = subprocess.run(
+                [direnv, "export", "bash"],
+                cwd=cwd,
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            script = (exports.stdout if exports.returncode == 0 else "") + "\nexec codex --version\n"
+            result = subprocess.run(
+                [shell],
+                input=script,
+                cwd=cwd,
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+        else:
+            if executable is None:
+                raise ValueError("executable unavailable")
+            result = subprocess.run(
+                [executable, "--version"],
+                cwd=cwd,
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
         match = re.fullmatch(r"codex-cli ([0-9.]+)\s*", result.stdout) if result.returncode == 0 else None
         if match is None:
             raise ValueError("version unavailable")
@@ -2515,6 +2543,7 @@ def restart_codex(
             }
             _atomic_json(result_path, result)
             pidfd = None
+            signal_attempted = False
             try:
                 if sys.platform.startswith("linux"):
                     if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
@@ -2539,10 +2568,14 @@ def restart_codex(
                 if time.time() >= request["expires_at"]:
                     raise Refusal("expired", "Codex restart authorization expired before signal")
                 if pidfd is not None:
+                    signal_attempted = True
                     signal.pidfd_send_signal(pidfd, signal.SIGTERM)
                 else:
                     if psutil.Process(identity.pid).create_time() != identity.started_at:
                         raise Refusal("identity", "Codex process changed before signal")
+                    if time.time() >= request["expires_at"]:
+                        raise Refusal("expired", "Codex restart authorization expired before signal")
+                    signal_attempted = True
                     os.kill(identity.pid, signal.SIGTERM)
                 report = verify_codex_replacement(
                     identity, old_publisher, managed, expected_version, command, settings["relaunch_timeout_seconds"]
@@ -2557,9 +2590,24 @@ def restart_codex(
                 if pidfd is not None:
                     _close_pidfd(pidfd)
             succeeded = report["reason"] == "restarted"
-            _atomic_json(result_path, {**result, "reason": report["reason"], "failed": not succeeded})
             _atomic_json(
-                request_path, {**request, "status": "retired" if succeeded else "failed", "result": report["reason"]}
+                result_path,
+                {
+                    **result,
+                    "last_restart": result["last_restart"] if signal_attempted else 0,
+                    "reason": report["reason"],
+                    "failed": not succeeded,
+                },
+            )
+            result_marker = report["reason"] if signal_attempted else "not-signalled"
+            _atomic_json(
+                request_path,
+                {
+                    **request,
+                    "status": "retired" if succeeded or not signal_attempted else "failed",
+                    "result": result_marker,
+                    "reason": report["reason"],
+                },
             )
             return report
     except Refusal as exc:
