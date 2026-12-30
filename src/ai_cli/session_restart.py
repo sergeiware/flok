@@ -244,6 +244,29 @@ class CodexRestartIdentity:
     started_at: float
 
 
+def codex_host_idle(command: list[str], identity: CodexRestartIdentity) -> bool:
+    """Accept only fresh, identity-bound idle and empty-composer evidence."""
+    if not command:
+        return False
+    fields = asdict(identity)
+    argv = [*command]
+    for name, value in fields.items():
+        argv.extend([f"--{name.replace('_', '-')}", str(value)])
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=3)
+        if result.returncode or len(result.stdout) > 65536:
+            return False
+        evidence = json.loads(result.stdout)
+        if not isinstance(evidence, dict) or evidence.get("identity") != fields:
+            return False
+        observed = evidence.get("observed_at")
+        if not _number(observed) or not -0.5 <= time.time() - observed <= 5:
+            return False
+        return evidence.get("thread_state") == "idle" and evidence.get("composer_state") == "empty"
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return False
+
+
 def codex_restart_identity(session: str) -> CodexRestartIdentity:
     """Rebuild the live, census-verified process, pane and thread identity."""
     from . import codex_session, live_sessions, session_registry
@@ -300,6 +323,20 @@ def codex_restart_fence(identity, read_identity, read_status, composer_empty):
             check_lock()
 
         recheck()
+        yield recheck
+
+
+@contextlib.contextmanager
+def codex_host_fence(identity: CodexRestartIdentity, command: list[str]):
+    """Sample the host adapter before locking, inside the fence, and on final recheck."""
+    if not codex_host_idle(command, identity):
+        raise Refusal("busy", "Codex idle and empty composer are not proved")
+    with codex_restart_fence(
+        identity,
+        lambda: codex_restart_identity(identity.session),
+        lambda _thread: "idle" if codex_host_idle(command, identity) else "unknown",
+        lambda _pane: True,
+    ) as recheck:
         yield recheck
 
 
@@ -1448,7 +1485,7 @@ def load_commands() -> dict[str, list[str]]:
         try:
             with path.open("rb") as source:
                 data = tomllib.load(source)
-            for name in ("inject", "observer"):
+            for name in ("inject", "observer", "codex_idle"):
                 if name not in data:
                     continue
                 argv = data[name]["argv"]

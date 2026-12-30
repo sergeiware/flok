@@ -1,0 +1,87 @@
+"""The configured idle probe must answer for the exact current Codex target."""
+
+import json
+import subprocess
+from contextlib import contextmanager
+from dataclasses import asdict
+from types import SimpleNamespace
+
+import pytest
+
+from ai_cli import session_restart as restart
+
+
+@pytest.fixture
+def identity():
+    return restart.CodexRestartIdentity("cx-example", "%42", "thread-1", "generation-1", 123, 9.0)
+
+
+def answer(target, **overrides):
+    return {
+        "identity": asdict(target),
+        "thread_state": "idle",
+        "composer_state": "empty",
+        "observed_at": 100.0,
+    } | overrides
+
+
+def run_probe(monkeypatch, identity, payload, *, returncode=0):
+    monkeypatch.setattr(restart.time, "time", lambda: 101.0)
+    monkeypatch.setattr(
+        restart.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=returncode, stdout=json.dumps(payload)),
+    )
+    return restart.codex_host_idle(["probe"], identity)
+
+
+def test_matching_fresh_idle_and_empty_answer_is_accepted(monkeypatch, identity):
+    assert run_probe(monkeypatch, identity, answer(identity)) is True
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"thread_state": "active"},
+        {"thread_state": "notLoaded"},
+        {"thread_state": "unknown"},
+        {"composer_state": "draft"},
+        {"composer_state": "unknown"},
+        {"observed_at": 90.0},
+        {"observed_at": 102.0},
+        {"observed_at": True},
+        {"identity": {}},
+    ],
+)
+def test_unproved_or_wrong_answer_is_refused(monkeypatch, identity, overrides):
+    assert run_probe(monkeypatch, identity, answer(identity, **overrides)) is False
+
+
+def test_missing_or_timed_out_command_is_refused(monkeypatch, identity):
+    assert restart.codex_host_idle([], identity) is False
+
+    def timeout(*_args, **_kwargs):
+        raise subprocess.TimeoutExpired("probe", 3)
+
+    monkeypatch.setattr(restart.subprocess, "run", timeout)
+    assert restart.codex_host_idle(["probe"], identity) is False
+
+
+def test_host_proof_runs_before_and_inside_lock_and_at_final_recheck(monkeypatch, identity):
+    held = []
+    observations = []
+
+    @contextmanager
+    def hold(_name):
+        held.append(True)
+        try:
+            yield lambda: None
+        finally:
+            held.pop()
+
+    monkeypatch.setattr(restart, "session_lock", hold)
+    monkeypatch.setattr(restart, "codex_restart_identity", lambda _name: identity)
+    monkeypatch.setattr(restart, "codex_host_idle", lambda _command, _identity: observations.append(bool(held)) or True)
+    with restart.codex_host_fence(identity, ["probe"]) as recheck:
+        recheck()
+    assert observations == [False, True, True]
