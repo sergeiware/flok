@@ -313,6 +313,7 @@ def prepare(
     client_version: str,
     start_fresh: str | None = None,
     name: str | None = None,
+    expected_thread: str | None = None,
 ) -> tuple[str, str, str, str]:
     """Reserve this process's launch while preserving committed identity.
 
@@ -323,6 +324,8 @@ def prepare(
     """
     if start_fresh is not None and start_fresh != slot:
         raise IdentityError("start-fresh session does not match this launch")
+    if expected_thread is not None and not _thread_id(expected_thread):
+        raise IdentityError("pinned Codex thread identity is invalid")
     path = path.absolute()
     if "\n" in str(path) or "\r" in str(path):
         raise IdentityError("Codex slot path cannot be represented in the launcher reply")
@@ -379,6 +382,8 @@ def prepare(
                 "execution_mode": "interactive",
                 "route": route,
             }
+        if expected_thread is not None and target != expected_thread:
+            raise IdentityError("pinned Codex thread is not the selected resume target")
         doc["in_flight"] = {
             "token": secrets.token_hex(16),
             "writer": _writer(),
@@ -969,6 +974,8 @@ def main(argv: list[str] | None = None) -> int:
                 extra_args = codex_passthrough_args(raw[sep + 1 :])
                 raw = raw[:sep]
             start_fresh = None
+            expected_thread = None
+            expected_version = None
             sandbox = False
             headless = False
             if len(raw) < 6 or raw[0] not in {"prepare", "launch"}:
@@ -980,6 +987,12 @@ def main(argv: list[str] | None = None) -> int:
                 tok = rest[idx]
                 if tok in {"-F", "--start-fresh"} and idx + 1 < len(rest):
                     start_fresh = rest[idx + 1]
+                    idx += 2
+                elif tok == "--expected-thread" and idx + 1 < len(rest) and expected_thread is None:
+                    expected_thread = rest[idx + 1]
+                    idx += 2
+                elif tok == "--expected-version" and idx + 1 < len(rest) and expected_version is None:
+                    expected_version = rest[idx + 1]
                     idx += 2
                 elif tok in {"-s", "--sandbox"}:
                     sandbox = True
@@ -998,6 +1011,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise IdentityError("Codex writer exec identity unsupported on this platform")
             version = subprocess.run(["codex", "--version"], capture_output=True, text=True, check=False, timeout=10)
             match = re.fullmatch(r"codex-cli ([0-9.]+)\s*", version.stdout) if version.returncode == 0 else None
+            if expected_version is not None and (not match or match[1] != expected_version):
+                raise IdentityError("pinned Codex version does not match the launch environment")
             session_name = os.environ.get(SESSION_NAME_ENV, "").strip() or None
             perm_flags = codex_permission_flags(sandbox=sandbox, extra_args=extra_args)
             workspace = (
@@ -1014,6 +1029,7 @@ def main(argv: list[str] | None = None) -> int:
                 client_version=match[1] if match else "unknown",
                 start_fresh=start_fresh,
                 name=session_name,
+                expected_thread=expected_thread,
             )
             if args[0] == "launch":
                 os.environ.pop(ATTACHED_ENV, None)
@@ -1052,7 +1068,7 @@ def main(argv: list[str] | None = None) -> int:
                     command = ["codex", "-c", config, *UPDATE_CHECK_OFF, *local_permissions, *model_flags]
                     command.extend(["resume", *own, target] if target != "new" else own)
                     command.extend(effective_extra)
-                    prompt = _take_prompt()
+                    prompt = _take_prompt() if expected_thread is None else None
                     if prompt:
                         command.append(prompt)
                 # POSIX exec preserves pid and birth marker, including through

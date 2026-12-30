@@ -886,6 +886,28 @@ argv = ["python3", "-m", "example_injector", "--pane", "{tmux_pane}", "--command
 argv = ["ssh", "host-b", "list-sessions-as-seen-from-here"]
 ```
 
+Codex targets use a separate restart path. Configure one host proof command in a
+`restart-session.d/*.toml` file before using `ai -X` on a Codex session:
+
+```toml
+[codex_idle]
+argv = ["/absolute/path/to/codex-idle-proof"]
+```
+
+The command receives `--session`, `--pane`, `--thread`, `--generation`, `--pid`, and
+`--started-at`, `--host`, and `--nonce` arguments. The command must echo the supplied
+`--host` and `--nonce` values in the top-level JSON fields `host` and `nonce`. It must
+return JSON with the session identity values in `identity`, a Unix
+timestamp in `observed_at`, `thread_state` equal to `idle`, and `composer_state` equal to
+`empty`. Its `publisher` object must contain a nonempty `id`, the matching `thread`,
+`generation`, integer `writer_pid`, `alive: true`, an unexpired Unix timestamp `lease_until`,
+and the version actually running in `version`. A host implementation must independently
+verify the publisher, process, thread status and composer before producing this answer.
+Missing, stale, mismatched or unsuccessful answers refuse the restart. Flok samples again
+under the restart lock immediately before acting. It reports success only after the same
+thread returns in a new process with a new publisher and the installed Codex version.
+A failed verification remains fenced and does not trigger a second restart.
+
 An installer can additionally write `restart-session.d/mcp-servers.toml` to
 recognize configured servers whose wrappers exec another program or rewrite the
 process title. The file is a trust artifact: generate it from verified installed

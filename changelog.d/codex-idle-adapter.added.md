@@ -1,0 +1,1 @@
+- Support a configured Codex idle-proof command with identity and freshness checks; Codex restart remains fenced until its action is connected.

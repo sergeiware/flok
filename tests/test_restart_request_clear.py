@@ -70,6 +70,16 @@ def test_given_dead_target_when_cleared_then_only_request_removed_and_audit_pers
     assert audit["proof"] == {"pid": 101, "state": "gone", "recorded": world.request["old_agent_identity"]}
 
 
+def test_failed_codex_request_can_be_cleared_after_original_target_is_gone(fenced_request):
+    world = fenced_request
+    world.request.update(version=2, engine="cx", session=world.session)
+    restart._atomic_json(world.path, world.request)
+    code, _, err = _clear("--reason", "target exited")
+    assert code == 0, err
+    assert not world.path.exists()
+    assert json.loads(world.log.read_text(encoding="utf-8").splitlines()[-1])["request_id"] == REQUEST_ID
+
+
 def test_given_live_target_when_cleared_then_request_and_log_unchanged(fenced_request):
     world = fenced_request
     world.probe.is_present.return_value = True

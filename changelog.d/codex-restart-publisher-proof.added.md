@@ -1,0 +1,1 @@
+- Add publisher-lease and replacement-identity checks for a future Codex restart action; Codex restarts remain unavailable until the action and host adapter are connected.
