@@ -294,6 +294,37 @@ def test_given_tracking_enabled_when_remote_session_launched_then_record_holds_a
         assert private not in stored, private
 
 
+@pytest.mark.parametrize("engine", ["c", "cx", "g", "p"])
+def test_remote_launch_preserves_quoted_engine_args(state_home, outside_iterm2, engine):
+    extra = ["--model", "model", "a prompt with 'quotes' and $HOME"]
+    delivered = []
+
+    def remote_host(command, **kwargs):
+        if "--detached" in str(command[-1]):
+            delivered.extend(shlex.split(shlex.split(command[-1])[-1]))
+            return subprocess.CompletedProcess(command, 0)
+        return _remote_preflight(command, **kwargs)
+
+    assert _launch_remote(["ai", engine, "1", "-R", "--detached", "--", *extra], run=remote_host) == 0
+    assert delivered[delivered.index("--is-remote") - 1] == engine
+    assert delivered[delivered.index("--") + 1 :] == extra
+
+
+def test_remote_relaunch_record_keeps_name_and_engine_args_on_either_side_of_separator(
+    state_home, iterm2_toml, outside_iterm2
+):
+    records = []
+
+    def runner(*_args, **_kwargs):
+        records.extend(_snapshot(state_home))
+        return 0
+
+    extra = ["--name", "engine name"]
+    assert _launch_remote(["ai", "c", "-R", "--", *extra], runner=runner) == 0
+    (record,) = records
+    assert record["relaunch_argv"] == ["ai", "c", "-R", record["name"], "--", *extra]
+
+
 @pytest.mark.parametrize(
     "toml_text",
     [

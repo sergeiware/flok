@@ -50,7 +50,8 @@ def register_launch(
         overrides = AgyLaunchOverrides.from_recipe_dict(options.get("agy_options"))
         if overrides is not None:
             argv.extend(overrides.cli_args())
-    argv += extra_args
+    if extra_args:
+        argv.extend(["--", *extra_args])
     state.register(
         name,
         recipe={

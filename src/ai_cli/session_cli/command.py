@@ -43,6 +43,7 @@ class SessionCommand(PagedHelpCommand):
             return super().parse_args(ctx, args)
         separator = args.index("--")
         remaining = super().parse_args(ctx, args[:separator])
+        ctx.meta["engine_args_delimited"] = not ctx.args
         ctx.args.extend(args[separator + 1 :])
         return remaining
 
@@ -191,6 +192,7 @@ def _session_command(engine: str):
                 is_remote=is_remote,
                 project_prefix_override=project_prefix,
                 extra_args=list(ctx.args),
+                engine_args_delimited=ctx.meta.get("engine_args_delimited", False),
                 config=config,
                 remote_machine=remote_machine,
                 no_direnv=no_direnv,

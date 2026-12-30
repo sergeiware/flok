@@ -43,6 +43,7 @@ def _bare_engine_command(
     sandbox: bool | None = None,
     confined: bool = False,
     agy_recovery_args: tuple[str, ...] = (),
+    fresh_once: bool = False,
 ) -> list[str]:
     """Build the argv for a bare (no-tmux) engine launch.
 
@@ -78,14 +79,17 @@ def _bare_engine_command(
                     found = lone
             return found
 
-        matched, restored = _claude_resume._pick_with_archive_restore(_claude_resume._cc_project_dir(target_root), pick)
-        if matched is not None:
-            session_id = _claude_resume._cc_session_id(matched)
-            is_live, pid = _claude_resume._cc_session_is_live(matched)
-            if is_live:
-                raise _claude_resume._LiveClaudeSessionError(ai_name, pid, matched)
-            _transcript_restore.restore_session(session_id, restored)
-            command += ["--resume", session_id]
+        if not fresh_once:
+            matched, restored = _claude_resume._pick_with_archive_restore(
+                _claude_resume._cc_project_dir(target_root), pick
+            )
+            if matched is not None:
+                session_id = _claude_resume._cc_session_id(matched)
+                is_live, pid = _claude_resume._cc_session_is_live(matched)
+                if is_live:
+                    raise _claude_resume._LiveClaudeSessionError(ai_name, pid, matched)
+                _transcript_restore.restore_session(session_id, restored)
+                command += ["--resume", session_id]
         command += ["--name", ai_name]
         return command + extra_args
 

@@ -27,7 +27,6 @@ from .. import pi_session as _pi_session
 from .. import process_manager as _process_manager
 from .. import session as _session
 from .. import session_launch_state as _session_launch_state
-from .. import session_model as _session_model
 from .. import session_naming as _session_naming
 from .. import session_registry as _session_registry
 from .. import session_script as _session_script
@@ -165,13 +164,16 @@ def _relaunch_argv(name: str, session_name: str) -> list[str]:
     argv = ["ai", *sys.argv[1:]]
     if name and (name.isdigit() or name.rsplit("-", 1)[-1].isdigit()):
         return argv
+    separator = argv.index("--") if "--" in argv else len(argv)
+    launcher_args, engine_args = argv[:separator], argv[separator:]
     # A human-named session is brought back by its full title, which reattaches; the
     # naming flags that chose it would ask for a second reservation.
-    argv = _without_naming_flags(argv)
-    if name and name in argv[1:]:
-        argv[len(argv) - 1 - argv[::-1].index(name)] = session_name
-        return argv
-    return [*argv, session_name]
+    launcher_args = _without_naming_flags(launcher_args)
+    if name and name in launcher_args[1:]:
+        launcher_args[len(launcher_args) - 1 - launcher_args[::-1].index(name)] = session_name
+    else:
+        launcher_args.append(session_name)
+    return [*launcher_args, *engine_args]
 
 
 def _track_launch(
@@ -885,8 +887,8 @@ def _launch_on_remote_host(
         remote_cmd += f" {shlex.quote(remote_session_id)}"
     elif name:
         remote_cmd += f" {shlex.quote(name)}"
-    if engine == "g" and extra_args:
-        remote_cmd += " -- " + " ".join(shlex.quote(arg) for arg in extra_args)
+    if extra_args:
+        remote_cmd += " -- " + shlex.join(extra_args)
     remote_diagnostic_file = f".local/state/ai-cli-utils/transport-errors/{uuid_module.uuid4().hex}.stderr"
     mosh_remote_cmd = _remote_launch._mosh_remote_command(remote_cmd, remote_diagnostic_file)
     # Emit iTerm2 profile/color before mosh/ssh takes over the pane.
@@ -1945,19 +1947,6 @@ def _launch_once(
             sandbox=use_sandbox,
             confined=confined,
         )
-    elif engine == "c":
-        command = ["claude"]
-        if not _engine_command._is_root() and not use_sandbox:
-            command += [_launch_permissions.CLAUDE_UNLOCKED_FLAG, *_launch_permissions.CLAUDE_UNLOCKED_SETTINGS]
-        policy = _session_model.load_policy()
-        if policy is not None:
-            command += _session_model.claude_launch_flags(
-                policy,
-                is_firstmate=_session_model.is_firstmate_session(
-                    ai_name, chief_session_name=_session_model.read_firstmate_session_name()
-                ),
-            )
-        command += [*_session_model.claude_append_system_prompt_flags(), "--name", ai_name]
     elif engine == "g":
         command = _agy_session.launch_command(
             agy_cmd,
@@ -1979,10 +1968,11 @@ def _launch_once(
             target_root,
             uuid,
             sandbox_flag,
-            list(extra_args) if engine == "p" else [],
+            extra_args,
             pi_provider=pi_provider,
             pi_model=pi_model,
             sandbox=use_sandbox,
+            fresh_once=True,
         )
         if engine == "cx":
             _terminal._name_new_codex_session(command, ai_name, reporter, tmux_target=session_id, fifo=None)
@@ -2539,6 +2529,7 @@ def _do_session_launch(
     slug_approval: str = "",
     codex_tui_reason: str = "",
     terminal: bool = False,
+    engine_args_delimited: bool = False,
 ) -> None:
     agent_diagnostic_path = os.environ.pop(AGENT_DIAGNOSTIC_ENV, "")
     # One reporter for every line this launch prints. Defaulting to the active one
@@ -2799,7 +2790,7 @@ def _do_session_launch(
             reporter=reporter,
         )
 
-    if not name and extra_args:
+    if not name and extra_args and not engine_args_delimited:
         name = extra_args[0]
         extra_args = extra_args[1:]
 
