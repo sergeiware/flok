@@ -2614,6 +2614,7 @@ Machine-to-machine actions the session scripts, hooks and remote launches run. T
 | `ai internal restart-detached <tmux_session>` | Restart a session without attaching to it |
 | `ai internal restart-exec <tmux_session> <command> [args...]` | Run a pinned restart's replacement process |
 | `ai internal restart-pin <tmux_session> <title> \| --probe` | Resolve the transcript a restarting child resumes; --probe prints the protocol this build speaks |
+| `ai internal codex-restart-pin <tmux_session> \| --probe` | Resolve the exact thread for a fenced Codex restart |
 | `ai internal restart-remedy <tmux_session>` | Print the remedy for a fenced restart |
 | `ai internal restore-transcript <session_id>` | Restore an archived Claude Code transcript |
 | `ai internal resume-reconnect <handoff_json_path>` | Resume a remote transport reconnect loop in fresh code after an install update |

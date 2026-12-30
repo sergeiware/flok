@@ -1,0 +1,1 @@
+- Add a fenced Codex idle-proof primitive for future restart support; Codex restarts remain unavailable until live probes and replacement verification are connected.
