@@ -55,8 +55,8 @@ def test_given_path_with_underscore_when_encoded_then_underscore_becomes_dash():
 
 
 def test_given_path_with_dots_when_encoded_then_dots_become_dash():
-    got = _cc_project_dir(Path("/ho" "me/u/.worktrees/proj-1"))
-    assert got.name == "-home-u--worktrees-proj-1"
+    got = _cc_project_dir(Path("/srv/u/.worktrees/proj-1"))
+    assert got.name == "-srv-u--worktrees-proj-1"
 
 
 # --- transcript lookup by customTitle ------------------------------------------
@@ -710,7 +710,7 @@ def test_given_no_tmux_when_finding_index_then_does_not_shell_out_to_tmux():
         patch("ai_cli.session.subprocess.run") as mock_run,
         patch("ai_cli.session.detect_repo_root", return_value=None),
     ):
-        idx = find_next_index("c-kg-", use_tmux=False)
+        idx = find_next_index("c-proj-", use_tmux=False)
 
     assert idx == 1
     assert mock_run.call_count == 0
@@ -728,7 +728,7 @@ def test_given_worktree_without_live_process_when_finding_index_then_slot_is_reu
         patch("ai_cli.session.detect_repo_root", return_value=tmp_path),
         patch("ai_cli.session._worktree_has_live_session", return_value=False),
     ):
-        assert find_next_index("c-kg-", use_tmux=False) == 1
+        assert find_next_index("c-proj-", use_tmux=False) == 1
 
 
 def test_given_worktree_with_live_process_when_finding_index_then_skips_to_next(tmp_path):
@@ -741,7 +741,7 @@ def test_given_worktree_with_live_process_when_finding_index_then_skips_to_next(
         patch("ai_cli.session.detect_repo_root", return_value=tmp_path),
         patch("ai_cli.session._worktree_has_live_session", side_effect=_live),
     ):
-        assert find_next_index("c-kg-", use_tmux=False) == 2
+        assert find_next_index("c-proj-", use_tmux=False) == 2
 
 
 def test_given_live_bare_codex_worktree_when_finding_index_then_skips_to_next(tmp_path):
@@ -754,7 +754,7 @@ def test_given_live_bare_codex_worktree_when_finding_index_then_skips_to_next(tm
         patch("ai_cli.session.detect_repo_root", return_value=tmp_path),
         patch("ai_cli.session._worktree_has_live_session", side_effect=_live),
     ):
-        assert find_next_index("cx-kg-", use_tmux=False) == 2
+        assert find_next_index("cx-proj-", use_tmux=False) == 2
 
 
 def test_given_other_processes_argv_raising_system_error_when_finding_index_then_the_live_slot_is_still_seen(
@@ -797,7 +797,7 @@ def test_given_bare_mode_when_building_session_name_then_no_tmux_call():
         patch("ai_cli.session.subprocess.run") as mock_run,
         patch("ai_cli.session.detect_repo_root", return_value=None),
     ):
-        session_id, ai_name = build_session_name("c", "kg", "", use_tmux=False)
+        session_id, ai_name = build_session_name("c", "proj", "", use_tmux=False)
 
     assert (session_id, ai_name) == ("c-proj-1", "proj-1")
     assert mock_run.call_count == 0
@@ -805,7 +805,7 @@ def test_given_bare_mode_when_building_session_name_then_no_tmux_call():
 
 def test_given_explicit_index_when_bare_then_index_respected_verbatim():
     """`ai c 1` must always mean session 1, tmux or not."""
-    session_id, ai_name = build_session_name("c", "kg", "1", use_tmux=False)
+    session_id, ai_name = build_session_name("c", "proj", "1", use_tmux=False)
     assert (session_id, ai_name) == ("c-proj-1", "proj-1")
 
 
