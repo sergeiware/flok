@@ -2393,6 +2393,14 @@ def _no_sessions_to_reuse(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_reconcile_timer_install(monkeypatch):
+    """A launch under test never installs a timer into this host's service manager."""
+    from ai_cli import session_launch_state
+
+    monkeypatch.setattr(session_launch_state, "install_timer", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_tmux_default_server(request, monkeypatch):
     """Point tmux's default server at a private, per-test directory.
 

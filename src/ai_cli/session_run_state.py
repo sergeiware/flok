@@ -30,6 +30,7 @@ DEFAULTS = {
     "boot_after_units": [],
 }
 PUBLISH_DEFAULTS = {
+    "enabled": True,
     "repo": "",
     "remote": "origin",
     "ref_prefix": "refs/heads/fleet-sessions/",

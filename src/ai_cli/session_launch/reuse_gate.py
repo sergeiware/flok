@@ -14,7 +14,7 @@ from typing import NamedTuple
 
 from .. import config as _config
 from .. import firstmate as _firstmate
-from .. import name_registry, session_list_view, session_naming, session_prune
+from .. import name_registry, session_list_view, session_naming, session_peers, session_prune
 from .. import session_run_state as state
 from ..launch_reporter import LaunchReporter
 
@@ -231,7 +231,7 @@ def require_reuse(
         if (
             row.repo.casefold() not in repos
             or row.status in session_list_view.ACTIVE
-            or row.cause == _GONE_CAUSE
+            or row.cause in (_GONE_CAUSE, session_peers.UNREADABLE_CAUSE)
             or title.casefold() in active
             or _is_chief(title) != firstmate
         ):

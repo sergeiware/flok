@@ -1,4 +1,4 @@
-"""Install the durable publication worker independently of boot relaunch policy."""
+"""Install the timer that corrects session records, and publishes them, independently of boot relaunch."""
 
 import os
 import plistlib
@@ -57,7 +57,7 @@ def render(cfg: dict, *, platform: str, home: Path, path: str, executable: str) 
             home / "Library/LaunchAgents" / f"{LABEL}.plist": plistlib.dumps(
                 {
                     "Label": LABEL,
-                    "ProgramArguments": [executable, "sessions", "publish", "--tick"],
+                    "ProgramArguments": [executable, "sessions", "reconcile", "--publish"],
                     "RunAtLoad": True,
                     "StartInterval": max(1, int(interval)),
                     "EnvironmentVariables": {"PATH": path, "HOME": str(home)},
@@ -68,12 +68,12 @@ def render(cfg: dict, *, platform: str, home: Path, path: str, executable: str) 
         root = state.config.resolve_base_dir("XDG_CONFIG_HOME", home / ".config") / "systemd/user"
 
         service = (
-            f"[Unit]\nDescription=Publish session run state\n[Service]\nType=oneshot\n"
+            f"[Unit]\nDescription=Reconcile and publish session run state\n[Service]\nType=oneshot\n"
             f"Environment={quote_systemd('PATH=' + path)} {quote_systemd('HOME=' + str(home))}\n"
-            f"ExecStart={quote_systemd(executable)} sessions publish --tick\n"
+            f"ExecStart={quote_systemd(executable)} sessions reconcile --publish\n"
         )
         timer = (
-            f"[Unit]\nDescription=Publish dirty session state periodically\n[Timer]\n"
+            f"[Unit]\nDescription=Reconcile session state periodically\n[Timer]\n"
             f"OnStartupSec=0\nOnUnitActiveSec={interval:g}s\nAccuracySec=1ms\nRandomizedDelaySec=0\n"
             f"Unit={UNIT}.service\n[Install]\nWantedBy=timers.target\n"
         )
@@ -95,8 +95,6 @@ def manage(action: str, *, runner=None) -> str:
             executable=shutil.which("ai") or str(Path(sys.executable).with_name("ai")),
         )
         installed = all(path.is_file() and path.read_bytes() == content for path, content in files.items())
-        if action == "install" and not cfg["repo"]:
-            action = "uninstall"
         if action == "uninstall" and not any(path.exists() for path in files):
             return "absent"
 

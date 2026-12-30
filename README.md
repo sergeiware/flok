@@ -383,9 +383,10 @@ after changing a command's help, never edit it by hand.
 | [`ai sessions prune`](docs/reference/cli.md#ai-sessions-prune) | Check this host's registered sessions against tmux, checkouts, transcripts, heartbeats and name holds. |
 | [`ai sessions publish`](docs/reference/cli.md#ai-sessions-publish) | Publish a session snapshot to the configured repo. |
 | [`ai sessions publish-timer`](docs/reference/cli.md#ai-sessions-publish-timer) | Manage the background publication timer |
-| [`ai sessions publish-timer install`](docs/reference/cli.md#ai-sessions-publish-timer-install) | Install and enable the background timer that publishes session state; removes it instead when no publication repo is configured |
+| [`ai sessions publish-timer install`](docs/reference/cli.md#ai-sessions-publish-timer-install) | Install and enable the background timer that runs `ai sessions reconcile --publish` |
 | [`ai sessions publish-timer status`](docs/reference/cli.md#ai-sessions-publish-timer-status) | Report whether the publication timer is installed, current and active |
-| [`ai sessions publish-timer uninstall`](docs/reference/cli.md#ai-sessions-publish-timer-uninstall) | Disable and remove the publication timer |
+| [`ai sessions publish-timer uninstall`](docs/reference/cli.md#ai-sessions-publish-timer-uninstall) | Disable and remove the reconcile and publication timer |
+| [`ai sessions reconcile`](docs/reference/cli.md#ai-sessions-reconcile) | Correct this host's session records after a crash or a kill: a run that tmux and the process table prove gone is recorded as exited, and a final exit held in the safety store is restored. |
 | [`ai sessions relaunch`](docs/reference/cli.md#ai-sessions-relaunch) | Relaunch recorded sessions detached, without a terminal application. |
 | [`ai sessions render-title`](docs/reference/cli.md#ai-sessions-render-title) | Render a plain-text terminal window title from Antigravity stdin JSON |
 | [`ai sessions repair-policy`](docs/reference/cli.md#ai-sessions-repair-policy) | Give this host's sessions left at an unattributed never the default boot policy auto. |
@@ -1414,6 +1415,29 @@ Personal profiles include their configured machine host group by default. Work, 
 unclassified profiles show local records only. For group listing in both directions, configure
 the same `[machine] session_group_members` on each host. See the
 [session listing configuration](docs/reference/sessions-list-defaults.toml).
+
+#### Other hosts from your own command
+
+If your hosts already share a live list of sessions, point the list at a program that prints it.
+The setting is empty (off) by default:
+
+```toml
+[session_peers]
+command = ["~/bin/my-session-list", "--json"]
+```
+
+The program prints a JSON array with one object per session: `host`, `name`, `client`, `state`
+(`up`, `down` or `retired`, which is left out) and `last_seen`, the ISO 8601 time with a UTC
+offset at which that host was last heard from. With a command set, the members of
+`session_group_members` come from it and their Git snapshots are not read; hosts outside the
+group still come from Git. A member shows as `unknown` when it was last heard from more than ten
+minutes ago, is not in the answer, or the command is missing, fails, prints something else or
+takes more than 3 seconds.
+
+#### Turning publishing off
+
+`[session_relaunch.publish] enabled = false` stops this host writing its snapshot to Git. The
+timer keeps correcting local records after a crash or a kill (`ai sessions reconcile`).
 
 ### Remote sessions
 

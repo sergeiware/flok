@@ -68,20 +68,23 @@ def register_launch(
         host=host,
         new_start=new_start,
     )
-    # Unit installation is independent of on_boot and never delays a lifecycle write.
-    if state.settings()["publish"]["repo"] and os.name != "nt":
-        try:
-            subprocess.Popen(
-                [sys.executable, "-m", "ai_cli.main", "sessions", "publish-timer", "install"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-        except OSError:
-            state.LOGGER.error(
-                "publication timer installation could not be started; run ai sessions publish-timer install"
-            )
+    install_timer()
+
+
+def install_timer() -> None:
+    """Start the reconcile timer's installation, detached, so it never delays a lifecycle write."""
+    if os.name == "nt":
+        return
+    try:
+        subprocess.Popen(
+            [sys.executable, "-m", "ai_cli.main", "sessions", "publish-timer", "install"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        state.LOGGER.error("reconcile timer installation could not be started; run ai sessions publish-timer install")
 
 
 def settle_admission(name: str) -> None:

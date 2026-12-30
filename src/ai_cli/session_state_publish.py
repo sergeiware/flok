@@ -150,8 +150,12 @@ def publish(*, now: bool = False, tick: bool = False) -> PublishResult:
     """
     del tick  # Explicit entry point for installed timers; the same durable rules apply.
     try:
-        session_reconcile.reconcile()
+        session_reconcile.correct()
         cfg = state.settings()["publish"]
+        if not isinstance(cfg["enabled"], bool):
+            return _result(False, "enabled must be true or false")
+        if not cfg["enabled"]:
+            return _result(False, "publishing disabled: turned off for this host")
         if not cfg["repo"]:
             return _result(False, "publishing disabled: no repo configured")
         if not HOST_ID.fullmatch(cfg["host"]):
@@ -161,7 +165,6 @@ def publish(*, now: bool = False, tick: bool = False) -> PublishResult:
         path = registry.registry_path().with_name("session-publish.lock")
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with portalocker.Lock(path, mode="a", timeout=0):
-            state.reconcile_safety()
             doc = registry.load_registry()
             revision = doc.get("dirty_revision", 0)
             moment = time.time()
@@ -270,7 +273,12 @@ def read_snapshots() -> Snapshots:
 
 # Outcomes a healthy once-a-minute tick reaches; only a failed or refused attempt warns.
 _ROUTINE_REASONS = frozenset(
-    {"publishing disabled: no repo configured", "no dirty session state", "publication debounced"}
+    {
+        "publishing disabled: no repo configured",
+        "publishing disabled: turned off for this host",
+        "no dirty session state",
+        "publication debounced",
+    }
 )
 
 
