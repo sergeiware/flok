@@ -234,6 +234,35 @@ def _codex_candidates(target: str | None) -> list[str]:
         return []
 
 
+@dataclass(frozen=True)
+class CodexRestartIdentity:
+    session: str
+    pane: str
+    thread: str
+    generation: str
+    pid: int
+    started_at: float
+
+
+@contextlib.contextmanager
+def codex_restart_fence(identity, read_identity, read_status, composer_empty):
+    """Hold the restart lock while checking a bound thread and pane; yield a final recheck."""
+    with session_lock(identity.session) as check_lock:
+
+        def recheck():
+            check_lock()
+            if read_identity() != identity:
+                raise Refusal("identity", "Codex session binding changed")
+            if read_status(identity.thread) != "idle" or composer_empty(identity.pane) is not True:
+                raise Refusal("busy", "Codex idle and empty composer are not proved")
+            if read_identity() != identity:
+                raise Refusal("identity", "Codex session binding changed during idle proof")
+            check_lock()
+
+        recheck()
+        yield recheck
+
+
 def attached_background_id(command_lines: list[list[str]]) -> str | None:
     """The background id named by a ``claude attach <id>`` command line, or None."""
     for argv in command_lines:
