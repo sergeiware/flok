@@ -273,7 +273,9 @@ def codex_host_evidence(command: list[str], identity: CodexRestartIdentity) -> C
     if not command:
         return None
     fields = asdict(identity)
-    argv = [*command]
+    host = socket.gethostname()
+    nonce = str(uuid.uuid4())
+    argv = [*command, "--host", host, "--nonce", nonce]
     for name, value in fields.items():
         argv.extend([f"--{name.replace('_', '-')}", str(value)])
     try:
@@ -281,7 +283,12 @@ def codex_host_evidence(command: list[str], identity: CodexRestartIdentity) -> C
         if result.returncode or len(result.stdout) > 65536:
             return None
         evidence = json.loads(result.stdout)
-        if not isinstance(evidence, dict) or evidence.get("identity") != fields:
+        if (
+            not isinstance(evidence, dict)
+            or evidence.get("identity") != fields
+            or evidence.get("host") != host
+            or evidence.get("nonce") != nonce
+        ):
             return None
         observed = evidence.get("observed_at")
         now = time.time()
@@ -2363,6 +2370,15 @@ def _record_codex_signal(path: Path, request: dict) -> None:
     _atomic_json(path, request)
 
 
+def codex_rollout_gate(cwd: Path, thread: str) -> None:
+    """Require the native store to prove this exact thread can be resumed."""
+    from .codex_session import _client
+    from .session_clients import PRESENT
+
+    if _client().probe_thread(cwd, thread).state != PRESENT:
+        raise Refusal("no-rollout", "the pinned Codex thread is not proved resumable")
+
+
 def restart_codex(
     session: str, settings: dict, commands: dict, *, check: bool = False, pre_signal: Callable[[], None] | None = None
 ) -> dict:
@@ -2409,6 +2425,7 @@ def restart_codex(
             cwd = (
                 Path(psutil.Process(managed.supervisor_pid).cwd()) / (managed.metadata.get("worktree_dir") or "")
             ).resolve()
+            codex_rollout_gate(cwd, identity.thread)
             request = {
                 "version": 2,
                 "engine": "cx",
@@ -2451,6 +2468,7 @@ def restart_codex(
                 ):
                     raise Refusal("identity", "Codex supervisor or publisher changed before action")
                 codex_relaunch_gate(session)
+                codex_rollout_gate(cwd, identity.thread)
                 recheck()
                 _record_codex_signal(request_path, request)
                 recheck()

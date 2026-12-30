@@ -36,16 +36,38 @@ def answer(target, **overrides):
 
 def run_probe(monkeypatch, identity, payload, *, returncode=0):
     monkeypatch.setattr(restart.time, "time", lambda: 101.0)
+
+    def run(argv, **_kwargs):
+        evidence = dict(payload)
+        evidence["host"] = argv[argv.index("--host") + 1]
+        evidence["nonce"] = argv[argv.index("--nonce") + 1]
+        return SimpleNamespace(returncode=returncode, stdout=json.dumps(evidence))
+
     monkeypatch.setattr(
         restart.subprocess,
         "run",
-        lambda *_args, **_kwargs: SimpleNamespace(returncode=returncode, stdout=json.dumps(payload)),
+        run,
     )
     return restart.codex_host_idle(["probe"], identity)
 
 
 def test_matching_fresh_idle_and_empty_answer_is_accepted(monkeypatch, identity):
     assert run_probe(monkeypatch, identity, answer(identity)) is True
+
+
+@pytest.mark.parametrize("wrong_field", ["host", "nonce"])
+def test_wrong_host_or_replayed_nonce_is_refused(monkeypatch, identity, wrong_field):
+    monkeypatch.setattr(restart.time, "time", lambda: 101.0)
+
+    def probe(argv, **_kwargs):
+        payload = answer(identity)
+        payload["host"] = argv[argv.index("--host") + 1] if "--host" in argv else "original-host"
+        payload["nonce"] = argv[argv.index("--nonce") + 1] if "--nonce" in argv else "original-nonce"
+        payload[wrong_field] = "different"
+        return SimpleNamespace(returncode=0, stdout=json.dumps(payload))
+
+    monkeypatch.setattr(restart.subprocess, "run", probe)
+    assert restart.codex_host_idle(["probe"], identity) is False
 
 
 @pytest.mark.parametrize(

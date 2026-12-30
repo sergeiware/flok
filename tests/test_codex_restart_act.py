@@ -14,6 +14,9 @@ from ai_cli.process_probe import ProcessIdentity
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
+    from ai_cli import codex_session
+    from ai_cli.session_clients import PRESENT
+
     identity = restart.CodexRestartIdentity("cx-example", "%42", "thread", "gen", 123, 9.0)
     birth = ProcessIdentity("test", 1)
     script = tmp_path / "supervisor.sh"
@@ -27,6 +30,9 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(restart, "codex_managed_gate", lambda *_: managed)
     monkeypatch.setattr(restart, "codex_installed_version", lambda _: "2.0.0")
     monkeypatch.setattr(restart, "codex_relaunch_gate", lambda _: None)
+    monkeypatch.setattr(
+        codex_session, "_client", lambda: SimpleNamespace(probe_thread=lambda *_: SimpleNamespace(state=PRESENT))
+    )
     monkeypatch.setattr(restart, "codex_host_evidence", lambda *_: publisher)
     monkeypatch.setattr(restart, "_identity", lambda _: birth)
     monkeypatch.setattr(restart.psutil, "Process", lambda _: SimpleNamespace(cwd=lambda: str(tmp_path)))
@@ -70,6 +76,19 @@ def test_failed_verification_fences_a_second_attempt(world, monkeypatch):
     )
     assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "restart-fenced"
     assert len(sent) == 1
+
+
+def test_unreadable_rollout_refuses_before_signal(world, monkeypatch):
+    from ai_cli import codex_session
+
+    identity, settings, sent = world
+    monkeypatch.setattr(
+        codex_session, "_client", lambda: SimpleNamespace(probe_thread=lambda *_: SimpleNamespace(state="missing"))
+    )
+    monkeypatch.setattr(restart, "verify_codex_replacement", lambda *_: restart._report("restarted"))
+    result = restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})
+    assert result["reason"] != "restarted"
+    assert not sent
 
 
 @pytest.mark.parametrize("refusal", ["publisher", "managed", "adapter"])
