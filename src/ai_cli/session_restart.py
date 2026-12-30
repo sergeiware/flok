@@ -2483,6 +2483,89 @@ def child_pin(session: str, title: str) -> tuple[int, str]:
         return 1, ""
 
 
+def codex_child_pin(session: str) -> tuple[int, str]:
+    """Resolve an explicitly authorized Codex restart, or leave the child fenced.
+
+    A durable exclusive receipt allows one replacement launch per request. The
+    pin is never inferred from a Claude transcript or a mutable session title.
+    """
+    from .codex_session import _thread_id
+
+    try:
+        _, _, path = state_paths(session)
+        if not path.exists():
+            return 3, ""
+        request = _object(path)
+        if request.get("version") != 2 or request.get("engine") != "cx" or request.get("session") != session:
+            raise ValueError("request identity invalid")
+        thread = request["thread"]
+        if not _thread_id(thread) or str(uuid.UUID(request["request_id"])) != request["request_id"]:
+            raise ValueError("request pin invalid")
+        if request.get("status") == "complete" and request.get("result") == "restarted":
+            return 3, ""
+        if (
+            request.get("status") != "acting"
+            or not _number(request["expires_at"])
+            or time.time() >= request["expires_at"]
+        ):
+            raise ValueError("request not acting or expired")
+        if not _same(request["owner_pid"], request["owner_identity"]) or not _same(
+            request["supervisor_pid"], request["supervisor_identity"]
+        ):
+            raise ValueError("restart owner or supervisor changed")
+        pane = request["pane"]
+        shown = (
+            _run(
+                tmux_binary.argv(
+                    "display-message",
+                    "-p",
+                    "-t",
+                    pane,
+                    "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{@ai_cli_session_generation}",
+                )
+            )
+            .strip()
+            .split("\t")
+        )
+        if shown != [session, pane, str(request["supervisor_pid"]), request["generation"]]:
+            raise ValueError("pane identity changed")
+        script = config.get_xdg_state_home() / "sessions" / f"{session}.sh"
+        if _digest(script) != request["script_digest"] or str(Path.cwd().resolve()) != request["cwd"]:
+            raise ValueError("launch script or working directory changed")
+        if psutil.Process(os.getppid()).ppid() != request["supervisor_pid"]:
+            raise ValueError("replacement child ownership changed")
+        for prefix in ("old_child", "old_agent"):
+            _clear_proof(
+                {"old_agent_pid": request[f"{prefix}_pid"], "old_agent_identity": request[f"{prefix}_identity"]}
+            )
+        try:
+            with session_lock(session):
+                raise ValueError("restart lock abandoned")
+        except Refusal as exc:
+            if exc.reason != "locked":
+                raise
+        with _launch_path(session, request).open("x", encoding="utf-8") as output:
+            json.dump(
+                {
+                    "request_id": request["request_id"],
+                    "child_pid": os.getppid(),
+                    "child_start_time": psutil.Process(os.getppid()).create_time(),
+                },
+                output,
+            )
+            output.flush()
+            os.fsync(output.fileno())
+        if os.name == "posix":
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        return 0, thread
+    except (Refusal, OSError, KeyError, TypeError, ValueError, psutil.Error):
+        return 1, ""
+
+
 def observer_verdict(record: dict, command: list[str] | None) -> str:
     if command is None:
         return "UNVERIFIED"
