@@ -2252,7 +2252,9 @@ def codex_managed_gate(identity: CodexRestartIdentity, settings: dict) -> Manage
         raise Refusal("supervisor-upgrade-required", "Codex supervisor compatibility cannot be established") from exc
 
 
-def restart_codex(session: str, settings: dict, commands: dict, *, check: bool = False) -> dict:
+def restart_codex(
+    session: str, settings: dict, commands: dict, *, check: bool = False, pre_signal: Callable[[], None] | None = None
+) -> dict:
     """One fenced Codex action; an uncertain result remains fenced for recovery."""
     try:
         if not _signal_supported():
@@ -2291,6 +2293,8 @@ def restart_codex(session: str, settings: dict, commands: dict, *, check: bool =
                 or codex_host_evidence(command, identity) != old_publisher
             ):
                 raise Refusal("identity", "Codex supervisor or publisher changed")
+            if pre_signal is not None:
+                pre_signal()
             cwd = (
                 Path(psutil.Process(managed.supervisor_pid).cwd()) / (managed.metadata.get("worktree_dir") or "")
             ).resolve()
@@ -3901,7 +3905,30 @@ def restart(
     try:
         settings = config.read_restart_config(config.load_config())
         commands = load_commands()
-        record_path, record = resolve_target(target)
+        try:
+            record_path, record = resolve_target(target)
+        except Refusal as exc:
+            if exc.reason != "codex-restart-unavailable":
+                raise
+            candidates = _codex_candidates(target)
+            if len(candidates) != 1:
+                raise Refusal("target", "Codex target is no longer unique") from exc
+            codex_session = candidates[0]
+            if expected_tmux_session is not None and codex_session != expected_tmux_session:
+                raise Refusal("target", "automatic target moved to another tmux session") from exc
+            if event_completion:
+                raise Refusal("no-mechanism", "Codex event completion is unavailable") from exc
+            identity = codex_restart_identity(codex_session)
+            if not check and not detached and identity.pane == os.environ.get("TMUX_PANE"):
+                subprocess.Popen(
+                    [sys.executable, "-m", "ai_cli.main", "internal", "restart-detached", codex_session],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                return _report("detached")
+            return restart_codex(codex_session, settings, commands, check=check, pre_signal=pre_signal)
         session, pane = _pane(record)
         if expected_tmux_session is not None and session != expected_tmux_session:
             raise Refusal("target", "automatic target moved to another tmux session")

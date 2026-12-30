@@ -116,3 +116,24 @@ def test_verification_requires_new_publisher_and_supervisor_ownership(world, mon
         restart.verify_codex_replacement(old, original, managed, "2.0.0", ["adapter"], 0)["reason"]
         == "verification-failed"
     )
+
+
+def test_restart_routes_codex_without_changing_claude_check(world, monkeypatch, tmp_path):
+    identity, settings, _ = world
+    monkeypatch.setattr(restart.config, "load_config", dict)
+    monkeypatch.setattr(restart.config, "read_restart_config", lambda _: settings)
+    monkeypatch.setattr(restart, "load_commands", dict)
+    monkeypatch.setattr(restart, "_codex_candidates", lambda _: [identity.session])
+    monkeypatch.setattr(restart, "restart_codex", lambda *_, **__: {"reason": "codex-check"})
+
+    def codex_target(_):
+        raise restart.Refusal("codex-restart-unavailable")
+
+    monkeypatch.setattr(restart, "resolve_target", codex_target)
+    assert restart.restart(identity.session, check=True)["reason"] == "codex-check"
+
+    claude = {"name": "claude"}
+    monkeypatch.setattr(restart, "resolve_target", lambda _: (tmp_path, claude))
+    monkeypatch.setattr(restart, "_pane", lambda _: ("c-example", "%88"))
+    monkeypatch.setattr(restart, "_check", lambda record, *_: {"reason": record["name"]})
+    assert restart.restart("c-example", check=True)["reason"] == "claude"
