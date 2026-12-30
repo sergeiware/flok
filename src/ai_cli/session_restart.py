@@ -425,7 +425,7 @@ def codex_host_fence(identity: CodexRestartIdentity, command: list[str]):
 
 
 def codex_installed_version(managed: Managed) -> str:
-    """Read the executable version in the supervisor's launch environment."""
+    """Read the executable version in the replacement project environment."""
     try:
         environment = psutil.Process(managed.supervisor_pid).environ()
         if "PATH" not in environment and sys.platform == "darwin":
@@ -436,11 +436,13 @@ def codex_installed_version(managed: Managed) -> str:
             Path(psutil.Process(managed.supervisor_pid).cwd()) / (managed.metadata.get("worktree_dir") or "")
         ).resolve()
         search = os.pathsep.join(str(cwd / entry) for entry in environment["PATH"].split(os.pathsep))
-        executable = shutil.which("codex", path=search)
-        if executable is None:
+        direnv = shutil.which("direnv", path=search)
+        executable = shutil.which("codex", path=search) if direnv is None else None
+        if direnv is None and executable is None:
             raise ValueError("executable unavailable")
+        argv = [direnv, "exec", str(cwd), "codex", "--version"] if direnv else [executable, "--version"]
         result = subprocess.run(
-            [executable, "--version"],
+            argv,
             cwd=cwd,
             env=environment,
             capture_output=True,
@@ -477,6 +479,10 @@ def verify_codex_replacement(
                     and managed.supervisor_pid in [parent.pid for parent in parents]
                     and codex_restart_identity(old.session) == new
                     and codex_host_evidence(command, new) == publisher
+                    and codex_restart_identity(old.session) == new
+                    and psutil.Process(new.pid).is_running()
+                    and psutil.Process(new.pid).status() != psutil.STATUS_ZOMBIE
+                    and psutil.Process(new.pid).create_time() == new.started_at
                 ):
                     return _report("restarted", local="VERIFIED", replacement_pid=new.pid)
         except (Refusal, OSError, ValueError, TypeError, psutil.Error):
@@ -548,8 +554,10 @@ def resolve_target(target: str | None) -> tuple[Path, dict]:
     if matches and not live:
         raise Refusal("identity", "no live target process")
     matches = live
+    codex = _codex_candidates(target)
+    if matches and codex:
+        raise Refusal("target", "Claude and Codex targets both match")
     if not matches:
-        codex = _codex_candidates(target)
         if len(codex) > 1:
             raise Refusal("target", f"{len(codex)} candidates: {', '.join(codex)}")
         if codex:
@@ -2528,6 +2536,8 @@ def restart_codex(
                 recheck()
                 if codex_host_evidence(command, identity) != old_publisher:
                     raise Refusal("busy", "Codex idle and empty composer are not proved immediately before action")
+                if time.time() >= request["expires_at"]:
+                    raise Refusal("expired", "Codex restart authorization expired before signal")
                 if pidfd is not None:
                     signal.pidfd_send_signal(pidfd, signal.SIGTERM)
                 else:
@@ -4240,7 +4250,7 @@ def restart(
                 commands,
                 check=check,
                 pre_signal=pre_signal,
-                expected_identity=expected_codex_identity,
+                expected_identity=identity,
             )
         if expected_codex_identity is not None:
             raise Refusal("identity", "detached Codex target is now another client")

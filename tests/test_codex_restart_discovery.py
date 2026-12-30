@@ -63,14 +63,21 @@ def test_unavailable_census_does_not_claim_a_target(monkeypatch):
     assert failure.value.detail == "0 candidates"
 
 
-def test_claude_target_uses_existing_resolution_without_codex_probe(monkeypatch, tmp_path):
+def test_claude_target_uses_existing_resolution_after_codex_probe(monkeypatch, tmp_path):
     record = {"name": "claude-example", "sessionId": "conversation", "tmux": "c-example:@1.%42", "pid": 123}
     path = tmp_path / "record.json"
     monkeypatch.setattr(session_restart, "records", lambda: [(path, record)])
     monkeypatch.setattr(session_restart, "probe_for", lambda: SimpleNamespace(has_ended=lambda _pid: False))
 
-    def unexpected(_target):
-        pytest.fail("Codex discovery must not run for an existing Claude target")
-
-    monkeypatch.setattr(session_restart, "_codex_candidates", unexpected)
+    monkeypatch.setattr(session_restart, "_codex_candidates", lambda _: [])
     assert session_restart.resolve_target("claude-example") == (path, record)
+
+
+def test_live_claude_and_codex_same_name_are_ambiguous(monkeypatch, tmp_path):
+    record = {"name": "cx-example", "sessionId": "conversation", "tmux": "cx-example:@1.%42", "pid": 123}
+    monkeypatch.setattr(session_restart, "records", lambda: [(tmp_path / "record.json", record)])
+    monkeypatch.setattr(session_restart, "probe_for", lambda: SimpleNamespace(has_ended=lambda _pid: False))
+    monkeypatch.setattr(session_restart, "_codex_candidates", lambda _: ["cx-example"])
+    with pytest.raises(session_restart.Refusal) as failure:
+        session_restart.resolve_target("cx-example")
+    assert failure.value.reason == "target"

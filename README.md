@@ -895,7 +895,9 @@ argv = ["/absolute/path/to/codex-idle-proof"]
 ```
 
 The command receives `--session`, `--pane`, `--thread`, `--generation`, `--pid`, and
-`--started-at` arguments. It must return JSON with those same values in `identity`, a Unix
+`--started-at`, `--host`, and `--nonce` arguments. The command must echo the supplied
+`--host` and `--nonce` values in the top-level JSON fields `host` and `nonce`. It must
+return JSON with the session identity values in `identity`, a Unix
 timestamp in `observed_at`, `thread_state` equal to `idle`, and `composer_state` equal to
 `empty`. Its `publisher` object must contain a nonempty `id`, the matching `thread`,
 `generation`, integer `writer_pid`, `alive: true`, an unexpired Unix timestamp `lease_until`,

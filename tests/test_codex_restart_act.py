@@ -216,7 +216,14 @@ def test_verification_requires_new_publisher_and_supervisor_ownership(world, mon
     monkeypatch.setattr(restart, "codex_host_evidence", lambda *_: restart.CodexPublisherEvidence("new", "2.0.0"))
     monkeypatch.setattr(restart, "_same", lambda *_: True)
     monkeypatch.setattr(
-        restart.psutil, "Process", lambda _: SimpleNamespace(parents=lambda: [SimpleNamespace(pid=789)])
+        restart.psutil,
+        "Process",
+        lambda _: SimpleNamespace(
+            parents=lambda: [SimpleNamespace(pid=789)],
+            is_running=lambda: True,
+            status=lambda: "running",
+            create_time=lambda: new.started_at,
+        ),
     )
     original = restart.CodexPublisherEvidence("old", "1.0.0")
     assert restart.verify_codex_replacement(old, original, managed, "2.0.0", ["adapter"], 0)["reason"] == "restarted"
@@ -392,3 +399,106 @@ def test_recovery_releases_lock_while_the_orphaned_child_launches(world, monkeyp
 
     monkeypatch.setattr(restart, "verify_codex_replacement", verify)
     assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "restarted"
+
+
+def test_foreground_restart_keeps_initial_identity(world, monkeypatch):
+    identity, settings, _ = world
+    monkeypatch.setattr(restart.config, "load_config", dict)
+    monkeypatch.setattr(restart.config, "read_restart_config", lambda _: settings)
+    monkeypatch.setattr(restart, "load_commands", dict)
+    monkeypatch.setattr(restart, "_codex_candidates", lambda _: [identity.session])
+    monkeypatch.setattr(
+        restart, "resolve_target", lambda _: (_ for _ in ()).throw(restart.Refusal("codex-restart-unavailable"))
+    )
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    seen = {}
+    monkeypatch.setattr(restart, "restart_codex", lambda *_, **kwargs: seen.update(kwargs) or {"reason": "ready"})
+    restart.restart(identity.session)
+    assert seen["expected_identity"] == identity
+
+
+def test_expired_authorization_does_not_signal(world, monkeypatch):
+    identity, settings, sent = world
+    now = [100.0]
+    calls = [0]
+    publisher = restart.CodexPublisherEvidence("publisher-old", "1.0.0")
+    monkeypatch.setattr(restart.time, "time", lambda: now[0])
+
+    def evidence(*_):
+        calls[0] += 1
+        if calls[0] == 3:
+            now[0] = 131.0
+        return publisher
+
+    monkeypatch.setattr(restart, "codex_host_evidence", evidence)
+    monkeypatch.setattr(restart, "verify_codex_replacement", lambda *_: restart._report("restarted"))
+    assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] != "restarted"
+    assert sent == []
+
+
+def test_running_version_uses_project_direnv(monkeypatch, tmp_path):
+    base = tmp_path / "base"
+    project = tmp_path / "project"
+    base.mkdir()
+    project.mkdir()
+    for path, version in ((base / "codex", "1.0.0"), (project / "codex", "2.0.0")):
+        path.write_text(f"#!/bin/sh\necho codex-cli {version}\n")
+        path.chmod(0o755)
+    helper = base / "direnv"
+    helper.write_text("#!/bin/sh\nexit 0\n")
+    helper.chmod(0o755)
+    proc = SimpleNamespace(environ=lambda: {"PATH": str(base)}, cwd=lambda: str(tmp_path))
+    monkeypatch.setattr(restart.psutil, "Process", lambda _: proc)
+
+    def run(argv, **kwargs):
+        assert argv == [str(helper), "exec", str(tmp_path), "codex", "--version"]
+        assert kwargs["cwd"] == tmp_path
+        return SimpleNamespace(returncode=0, stdout="codex-cli 2.0.0\n")
+
+    monkeypatch.setattr(restart.subprocess, "run", run)
+    managed = SimpleNamespace(supervisor_pid=123, metadata={})
+    assert restart.codex_installed_version(managed) == "2.0.0"
+
+
+def test_verification_refuses_process_that_exits_during_last_probe(world, monkeypatch, tmp_path):
+    old, _, _ = world
+    new = replace(old, pid=124, started_at=10.0)
+    birth = ProcessIdentity("test", 1)
+    managed = restart.Managed(old.session, old.pane, old.generation, 789, birth, 456, birth, birth, tmp_path, "", {})
+    calls = [0]
+
+    def identity(_):
+        if calls[0] >= 2:
+            raise restart.Refusal("identity")
+        return new
+
+    def evidence(*_):
+        calls[0] += 1
+        return restart.CodexPublisherEvidence("new", "2.0.0")
+
+    monkeypatch.setattr(restart, "codex_restart_identity", identity)
+    monkeypatch.setattr(restart, "codex_host_evidence", evidence)
+    monkeypatch.setattr(restart, "_same", lambda *_: True)
+    monkeypatch.setattr(
+        restart.psutil,
+        "Process",
+        lambda _: SimpleNamespace(
+            parents=lambda: [SimpleNamespace(pid=789)],
+            is_running=lambda: True,
+            status=lambda: "running",
+            create_time=lambda: new.started_at,
+        ),
+    )
+    result = restart.verify_codex_replacement(
+        old, restart.CodexPublisherEvidence("old", "1.0.0"), managed, "2.0.0", ["adapter"], 0
+    )
+    assert result["reason"] == "verification-failed"
+
+
+def test_readme_documents_host_and_nonce_contract():
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    section = readme.split("Codex targets use a separate restart path.", 1)[1].split(
+        "An installer can additionally", 1
+    )[0]
+    for field in ("`--host`", "`--nonce`", "`host`", "`nonce`"):
+        assert field in section
