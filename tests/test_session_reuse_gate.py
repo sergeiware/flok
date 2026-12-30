@@ -245,3 +245,9 @@ def test_given_a_stopped_session_when_the_command_has_an_override_then_it_plans_
 
     assert code == 0, output
     assert "plan:" in output
+
+
+def test_given_a_session_on_a_host_not_heard_from_when_a_new_name_launches_then_it_is_not_offered(monkeypatch):
+    from ai_cli import session_peers
+
+    _require(monkeypatch, [_row("c-myproject-api", host=PEER, status="unknown", cause=session_peers.UNREADABLE_CAUSE)])

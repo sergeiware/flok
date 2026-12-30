@@ -6,6 +6,7 @@ Depends on: config.py, session_run_state.py
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 
 from . import config
 
@@ -74,6 +75,18 @@ class Row:
 
         family = self.client_id if self.client_id != "claude-code" else "claude"
         return CLIENTS.get(family) or CLIENTS.get(session_run_state.family_for(self.name) or "", "")
+
+
+def age_text(age: timedelta) -> str:
+    """``age`` in its largest whole unit of days, hours or minutes; a future stamp reads as 0 minutes."""
+    age = max(age, timedelta())
+    if age.days:
+        count, unit = age.days, "day"
+    elif age.seconds >= 3600:
+        count, unit = age.seconds // 3600, "hour"
+    else:
+        count, unit = age.seconds // 60, "minute"
+    return f"{count} {unit}{'s' if count != 1 else ''}"
 
 
 class ViewError(ValueError):

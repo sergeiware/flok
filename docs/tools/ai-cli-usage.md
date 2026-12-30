@@ -180,9 +180,10 @@ section of the [CLI reference](../reference/cli.md).
 | [`ai sessions prune`](../reference/cli.md#ai-sessions-prune) | Check this host's registered sessions against tmux, checkouts, transcripts, heartbeats and name holds. |
 | [`ai sessions publish`](../reference/cli.md#ai-sessions-publish) | Publish a session snapshot to the configured repo. |
 | [`ai sessions publish-timer`](../reference/cli.md#ai-sessions-publish-timer) | Manage the background publication timer |
-| [`ai sessions publish-timer install`](../reference/cli.md#ai-sessions-publish-timer-install) | Install and enable the background timer that publishes session state; removes it instead when no publication repo is configured |
+| [`ai sessions publish-timer install`](../reference/cli.md#ai-sessions-publish-timer-install) | Install and enable the background timer that runs `ai sessions reconcile --publish` |
 | [`ai sessions publish-timer status`](../reference/cli.md#ai-sessions-publish-timer-status) | Report whether the publication timer is installed, current and active |
-| [`ai sessions publish-timer uninstall`](../reference/cli.md#ai-sessions-publish-timer-uninstall) | Disable and remove the publication timer |
+| [`ai sessions publish-timer uninstall`](../reference/cli.md#ai-sessions-publish-timer-uninstall) | Disable and remove the reconcile and publication timer |
+| [`ai sessions reconcile`](../reference/cli.md#ai-sessions-reconcile) | Correct this host's session records after a crash or a kill: a run that tmux and the process table prove gone is recorded as exited, and a final exit held in the safety store is restored. |
 | [`ai sessions relaunch`](../reference/cli.md#ai-sessions-relaunch) | Relaunch recorded sessions detached, without a terminal application. |
 | [`ai sessions render-title`](../reference/cli.md#ai-sessions-render-title) | Render a plain-text terminal window title from Antigravity stdin JSON |
 | [`ai sessions repair-policy`](../reference/cli.md#ai-sessions-repair-policy) | Give this host's sessions left at an unattributed never the default boot policy auto. |
@@ -846,6 +847,9 @@ ai sessions list -F "name LIKE 'p!_%' ESCAPE '!'"
   the next call or timer tick, regardless of the dirty state and debounce window. The reader
   fetches with a 15-second bound and prints each
   snapshot's time under the table. A missing group snapshot produces a hint to publish it.
+  With `[session_peers] command` set, group members come from that command instead, and
+  `[session_relaunch.publish] enabled = false` stops a host publishing
+  ([README](../../README.md#other-hosts-from-your-own-command)).
 - `-g/--group-by` and `-s/--sort-by` choose the grouping column (`client` included) and a
   comma-separated list of sort keys (`status`, `name`, `changed` newest first, `host` this host
   first, `relaunch`, `client`, `cause`), each optionally `KEY:asc` or `KEY:desc`.

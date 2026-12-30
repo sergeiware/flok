@@ -117,9 +117,10 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai sessions prune`](#ai-sessions-prune) | Check this host's registered sessions against tmux, checkouts, transcripts, heartbeats and name holds. |
 | [`ai sessions publish`](#ai-sessions-publish) | Publish a session snapshot to the configured repo. |
 | [`ai sessions publish-timer`](#ai-sessions-publish-timer) | Manage the background publication timer |
-| [`ai sessions publish-timer install`](#ai-sessions-publish-timer-install) | Install and enable the background timer that publishes session state; removes it instead when no publication repo is configured |
+| [`ai sessions publish-timer install`](#ai-sessions-publish-timer-install) | Install and enable the background timer that runs `ai sessions reconcile --publish` |
 | [`ai sessions publish-timer status`](#ai-sessions-publish-timer-status) | Report whether the publication timer is installed, current and active |
-| [`ai sessions publish-timer uninstall`](#ai-sessions-publish-timer-uninstall) | Disable and remove the publication timer |
+| [`ai sessions publish-timer uninstall`](#ai-sessions-publish-timer-uninstall) | Disable and remove the reconcile and publication timer |
+| [`ai sessions reconcile`](#ai-sessions-reconcile) | Correct this host's session records after a crash or a kill: a run that tmux and the process table prove gone is recorded as exited, and a final exit held in the safety store is restored. |
 | [`ai sessions relaunch`](#ai-sessions-relaunch) | Relaunch recorded sessions detached, without a terminal application. |
 | [`ai sessions render-title`](#ai-sessions-render-title) | Render a plain-text terminal window title from Antigravity stdin JSON |
 | [`ai sessions repair-policy`](#ai-sessions-repair-policy) | Give this host's sessions left at an unattributed never the default boot policy auto. |
@@ -1900,7 +1901,7 @@ Arguments:
 ai sessions list [OPTIONS]
 ```
 
-List sessions as a table grouped by host, active sessions first: every session in scope, active and inactive, unless a filter narrows it. Personal profiles include their machine host group by default. Work, client and unclassified profiles show this host only. -t/--status, -c/--client, -H/--host and -n/--name keep matching rows; each repeats or takes comma-separated values, which are ORed, and different filters are ANDed. -F/--sql-filter takes an SQL WHERE body over host, client, name, status, cause, changed and relaunch, for example "client IN ('codex', 'agy') AND status = 'active'", and replaces the [sessions_list] filter. -a/--all drops the [sessions_list] filter. Peer snapshots older than seven days are marked stale. -S/--scope requests host, group or fleet within the machine profile's limit. -C/--columns sets the exact columns and their order; -C, -g/--group-by and -s/--sort-by override the [sessions_list] defaults in config.toml. A table wider than the terminal splits into column blocks, each holding SESSION. A running record from an earlier boot of this host that tmux and the process table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with earlier_boot_gone. Rows proved gone are marked in the table. T3 launches appear once, joined by stored thread ID, with T3 state, worktree and thread send command. Older records join only by a unique title and project. Unreadable T3 launches show unknown, never gone.
+List sessions as a table grouped by host, active sessions first: every session in scope, active and inactive, unless a filter narrows it. Personal profiles include their machine host group by default. Work, client and unclassified profiles show this host only. -t/--status, -c/--client, -H/--host and -n/--name keep matching rows; each repeats or takes comma-separated values, which are ORed, and different filters are ANDed. -F/--sql-filter takes an SQL WHERE body over host, client, name, status, cause, changed and relaunch, for example "client IN ('codex', 'agy') AND status = 'active'", and replaces the [sessions_list] filter. -a/--all drops the [sessions_list] filter. With a [session_peers] command set, the other group members come from it: a host it has not heard from for ten minutes, does not report or cannot answer for shows as unknown. Peer snapshots older than seven days are marked stale. -S/--scope requests host, group or fleet within the machine profile's limit. -C/--columns sets the exact columns and their order; -C, -g/--group-by and -s/--sort-by override the [sessions_list] defaults in config.toml. A table wider than the terminal splits into column blocks, each holding SESSION. A running record from an earlier boot of this host that tmux and the process table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with earlier_boot_gone. Rows proved gone are marked in the table. T3 launches appear once, joined by stored thread ID, with T3 state, worktree and thread send command. Older records join only by a unique title and project. Unreadable T3 launches show unknown, never gone.
 
 | Short | Long | Value | Description |
 |---|---|---|---|
@@ -2005,7 +2006,7 @@ Manage the background publication timer
 ai sessions publish-timer install [OPTIONS]
 ```
 
-Install and enable the background timer that publishes session state; removes it instead when no publication repo is configured
+Install and enable the background timer that runs `ai sessions reconcile --publish`
 
 | Short | Long | Value | Description |
 |---|---|---|---|
@@ -2029,10 +2030,23 @@ Report whether the publication timer is installed, current and active
 ai sessions publish-timer uninstall [OPTIONS]
 ```
 
-Disable and remove the publication timer
+Disable and remove the reconcile and publication timer
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai sessions reconcile
+
+```text
+ai sessions reconcile [OPTIONS]
+```
+
+Correct this host's session records after a crash or a kill: a run that tmux and the process table prove gone is recorded as exited, and a final exit held in the safety store is restored. Without -p it makes no network connection. The publication timer runs this with -p.
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-p` | `--publish` |  | Also publish, when publishing is on for this host |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai sessions relaunch

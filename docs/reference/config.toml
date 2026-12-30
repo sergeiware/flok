@@ -396,6 +396,7 @@ backoff_seconds = 0.25
 max_backoff_seconds = 2.0
 
 [session_relaunch.publish]
+enabled = true
 repo = ""
 remote = "origin"
 ref_prefix = "refs/heads/fleet-sessions/"
@@ -405,6 +406,9 @@ debounce_seconds = 60
 ## is marked stale. 0 turns the republish off and marks after 7 days.
 heartbeat_seconds = 600
 host = ""
+
+[session_peers]
+command = []
 
 [session_registry]
 ## Hours a session row stays in `ai sessions list` once its session is proved gone

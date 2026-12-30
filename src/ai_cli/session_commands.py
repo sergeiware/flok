@@ -11,7 +11,7 @@ import sys
 import time
 from contextlib import ExitStack
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -31,6 +31,7 @@ from . import (
     session_list_filter,
     session_list_view,
     session_naming,
+    session_peers,
     session_prune,
     session_publish_timer,
     session_reconcile,
@@ -347,10 +348,36 @@ def sequence():
 @click.option("-n", "--now", is_flag=True, help="Ignore the debounce window")
 @click.option("-t", "--tick", is_flag=True, help="Run one publication timer tick")
 def publish(now, tick):
-    result = session_state_publish.publish(now=now, tick=tick)
+    _report_publication(session_state_publish.publish(now=now, tick=tick))
+
+
+def _report_publication(result: session_state_publish.PublishResult) -> None:
     output.emit(output.Tag.SESSIONS, "sync", result.reason)
     if not result.published and result.reason not in session_state_publish._ROUTINE_REASONS:
         raise SystemExit(1)
+
+
+@sessions.command(
+    "reconcile",
+    help="Correct this host's session records after a crash or a kill: a run that tmux and the process table "
+    "prove gone is recorded as exited, and a final exit held in the safety store is restored. Without -p it "
+    "makes no network connection. The publication timer runs this with -p.",
+)
+@click.option(
+    "-p",
+    "--publish",
+    "then_publish",
+    is_flag=True,
+    help="Also publish, when publishing is on for this host",
+)
+def reconcile_records(then_publish):
+    if then_publish:
+        _report_publication(session_state_publish.publish(tick=True))
+        return
+    try:
+        session_reconcile.correct()
+    except Exception as exc:
+        raise click.ClickException(f"session records could not be corrected ({type(exc).__name__})") from None
 
 
 @sessions.command(
@@ -482,14 +509,7 @@ def _snapshot_note(host: str, published_at: object, now: datetime) -> str:
     if stamp is None:
         return f"{host}: published snapshot from an unknown time (age unavailable)"
     age = max(now - stamp, timedelta())
-    if age.days:
-        elapsed = f"{age.days} day{'s' if age.days != 1 else ''}"
-    elif age.seconds >= 3600:
-        hours = age.seconds // 3600
-        elapsed = f"{hours} hour{'s' if hours != 1 else ''}"
-    else:
-        minutes = age.seconds // 60
-        elapsed = f"{minutes} minute{'s' if minutes != 1 else ''}"
+    elapsed = session_list_view.age_text(age)
     stale = "; stale" if age > _snapshot_stale_after() else ""
     return f"{host}: published snapshot from {published_at} ({elapsed} old{stale})"
 
@@ -763,6 +783,81 @@ def prune_sessions(dry_run, apply_changes):
         raise click.ClickException(f"{failures} candidate(s) could not be pruned")
 
 
+def _peer_view(cfg: dict, members, local: str, published_local: str) -> tuple[session_peers.View, set[str]]:
+    """The group members as the peer command reports them, and every host ID that leaves to the command."""
+    fleet = config._fleet_registry_for(cfg)
+    mine = {local, published_local}
+    view = session_peers.view(
+        cfg,
+        set(members) - mine,
+        lambda host: (fleet.canonical(host) or host) if fleet else host,
+        datetime.now(UTC),
+    )
+    former = {old for host in members for old in config.fleet_former_host_ids(host)}
+    return view, set(members) | former
+
+
+def _other_host_rows(
+    cfg: dict, view: dict, scope: str, local: str, here
+) -> tuple[list[session_list_view.Row], list[str], dict[str, bool] | None, frozenset[str]]:
+    """Other hosts' rows in ``scope``, their notes, the hosts wanted (None is all) and the unreadable ones.
+
+    With a peer command configured, group members are read from it and never from their Git snapshots.
+    """
+    if scope == "host":
+        return [], [], {}, frozenset()
+    published_local = cfg.get("session_relaunch", {}).get("publish", {}).get("host") or local
+    wanted, notes = _group_hosts(cfg, view["group_host"], local, published_local) if scope == "group" else (None, [])
+    rows: list[session_list_view.Row] = []
+    covered: set[str] = set()
+    unreadable: frozenset[str] = frozenset()
+    if session_peers.configured(cfg):
+        members = wanted if wanted is not None else _group_hosts(cfg, view["group_host"], local, published_local)[0]
+        peers, covered = _peer_view(cfg, members, local, published_local)
+        rows += peers.rows
+        notes += peers.notes
+        unreadable = peers.unreadable
+    if wanted is None or set(wanted) - covered:
+        git_rows, git_notes = _published_rows(wanted, covered, local, published_local, here)
+        rows += git_rows
+        notes += git_notes
+    return rows, notes, wanted, unreadable
+
+
+def _published_rows(
+    wanted: dict[str, bool] | None, covered: set[str], local: str, published_local: str, here
+) -> tuple[list[session_list_view.Row], list[str]]:
+    """Rows from the Git snapshots of the wanted hosts that ``covered`` does not name."""
+    rows: list[session_list_view.Row] = []
+    snapshots = session_state_publish.read_snapshots()
+    notes = [snapshots.problem] if snapshots.problem else []
+    now = datetime.now(UTC)
+    for host in sorted(snapshots.hosts if wanted is None else wanted):
+        if here.matches(host) or host == published_local or host in covered:
+            continue
+        published = snapshots.hosts.get(host)
+        if published is None and wanted is not None:
+            former = config.fleet_former_host_ids(host) - {local, published_local}
+            published = next((snapshots.hosts[old] for old in sorted(former) if old in snapshots.hosts), None)
+        if published is None:
+            if not snapshots.problem:
+                notes.append(_missing_snapshot_note(host, aliased=bool(wanted and wanted[host])))
+            continue
+        rows += _snapshot_rows(host, published, stale=_snapshot_is_stale(published.get("published_at"), now))
+        notes.append(_snapshot_note(host, published.get("published_at"), now))
+    return rows, notes
+
+
+def _missing_snapshot_note(host: str, *, aliased: bool) -> str:
+    if aliased:
+        return (
+            f"{host}: no snapshot matches this remote alias. "
+            "Set [remote.machines.<alias>] host_id to its publication host ID "
+            "and run `ai sessions publish` on that host."
+        )
+    return f"{host}: no readable session snapshot was published. Run `ai sessions publish` on {host}."
+
+
 def collect_session_rows(
     cfg: dict,
     view: dict,
@@ -810,43 +905,9 @@ def collect_session_rows(
     notes = []
     for note in source_notes:
         output.warning(output.Tag.SESSIONS, "list", note)
-    wanted: dict[str, bool] | None = {}
-    if scope != "host":
-        published_local = cfg.get("session_relaunch", {}).get("publish", {}).get("host") or local
-        # None means fleet scope. An empty group needs no snapshot fetch.
-        wanted, group_notes = (
-            _group_hosts(cfg, view["group_host"], local, published_local) if scope == "group" else (None, [])
-        )
-        notes += group_notes
-        if wanted is None or wanted:
-            snapshots = session_state_publish.read_snapshots()
-            if snapshots.problem:
-                notes.append(snapshots.problem)
-            hosts = snapshots.hosts if wanted is None else wanted
-            now = datetime.now(UTC)
-            for host in sorted(hosts):
-                if here.matches(host) or host == published_local:
-                    continue
-                published = snapshots.hosts.get(host)
-                if published is None and wanted is not None:
-                    former = config.fleet_former_host_ids(host) - {local, published_local}
-                    published = next((snapshots.hosts[old] for old in sorted(former) if old in snapshots.hosts), None)
-                if published is None:
-                    if snapshots.problem:
-                        continue
-                    if wanted and wanted[host]:
-                        notes.append(
-                            f"{host}: no snapshot matches this remote alias. "
-                            "Set [remote.machines.<alias>] host_id to its publication host ID "
-                            "and run `ai sessions publish` on that host."
-                        )
-                    else:
-                        notes.append(
-                            f"{host}: no readable session snapshot was published. Run `ai sessions publish` on {host}."
-                        )
-                    continue
-                rows += _snapshot_rows(host, published, stale=_snapshot_is_stale(published.get("published_at"), now))
-                notes.append(_snapshot_note(host, published.get("published_at"), now))
+    other_rows, other_notes, wanted, unreadable = _other_host_rows(cfg, view, scope, local, here)
+    rows += other_rows
+    notes += other_notes
     canonical_rows = [
         session_list_view.Row(
             row.host,
@@ -861,6 +922,10 @@ def collect_session_rows(
         if here.matches(row.host) and row.name in gone
         else row
         for row in _canonical_rows(here, wanted, worktrees, snapshot)
+    ]
+    canonical_rows = [
+        replace(row, status="unknown", cause=session_peers.UNREADABLE_CAUSE) if row.host in unreadable else row
+        for row in canonical_rows
     ]
     peer_identities = {
         (row.client, state.canonical_name(row.name).casefold())
@@ -933,8 +998,9 @@ def runtime_session_records(doc: dict) -> tuple[list[dict], list[dict]]:
     "comma-separated values, which are ORed, and different filters are ANDed. -F/--sql-filter takes an "
     "SQL WHERE body over host, client, name, status, cause, changed and relaunch, for example "
     "\"client IN ('codex', 'agy') AND status = 'active'\", and replaces the [sessions_list] filter. "
-    "-a/--all drops the [sessions_list] filter. Peer snapshots older than seven days "
-    "are marked stale. -S/--scope requests host, group or fleet within the machine "
+    "-a/--all drops the [sessions_list] filter. With a [session_peers] command set, the other "
+    "group members come from it: a host it has not heard from for ten minutes, does not report or cannot "
+    "answer for shows as unknown. Peer snapshots older than seven days are marked stale. -S/--scope requests host, group or fleet within the machine "
     "profile's limit. -C/--columns sets the exact columns and their order; -C, -g/--group-by and "
     "-s/--sort-by override the [sessions_list] defaults in config.toml. A table wider than the terminal "
     "splits into column blocks, each holding SESSION. A running record from an earlier boot of this host that tmux and the process "
@@ -1999,9 +2065,8 @@ def publish_timer():
 
 
 _TIMER_HELP = {
-    "install": "Install and enable the background timer that publishes session state; "
-    "removes it instead when no publication repo is configured",
-    "uninstall": "Disable and remove the publication timer",
+    "install": "Install and enable the background timer that runs `ai sessions reconcile --publish`",
+    "uninstall": "Disable and remove the reconcile and publication timer",
     "status": "Report whether the publication timer is installed, current and active",
 }
 

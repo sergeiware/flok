@@ -159,6 +159,12 @@ tests = [
 reason = "the root conftest refuses a spawn of a protected or desktop-reaching binary and fails the test that tried one; it changes no test body that does not spawn, and these tests drive the refusal, its messages and the end-of-test report directly"
 
 [[conftest_guards]]
+name = "launch-timer-install-suppressed"
+units = ["_no_reconcile_timer_install"]
+tests = ["tests/test_session_peers.py", "tests/test_session_launch_integration.py", "tests/test_session_state_publish.py"]
+reason = "the root conftest replaces the launch's detached timer installation with a no-op so no test installs a unit into the host's service manager; it changes no test body that does not launch, and these tests put the real one back and drive the timer's contents"
+
+[[conftest_guards]]
 name = "launch-auto-update-suppressed"
 units = ["_suppress_auto_update"]
 tests = [

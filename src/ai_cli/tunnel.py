@@ -389,6 +389,21 @@ def _next_free_port(start: int, limit: int = 20) -> int | None:
     return None
 
 
+def _x11_socket_is_dead(path: Path) -> bool:
+    """Whether ``path`` is a socket file that no X server listens on any more."""
+    if not path.is_socket():
+        return False
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(1)
+        try:
+            probe.connect(str(path))
+        except ConnectionRefusedError:
+            return True
+        except OSError:
+            return False
+    return False
+
+
 def _linux_display_env(x11_socket_dir: Path | None = None) -> dict[str, str]:
     """Resolve the active desktop session's display vars for a Chrome subprocess.
 
@@ -428,9 +443,11 @@ def _linux_display_env(x11_socket_dir: Path | None = None) -> dict[str, str]:
     if not os.environ.get("DISPLAY", "").strip():
         x11_dir = x11_socket_dir if x11_socket_dir is not None else _X11_SOCKET_DIR
         display = ":0"
-        if not (x11_dir / "X0").exists() and x11_dir.is_dir():
+        if (not (x11_dir / "X0").exists() or _x11_socket_is_dead(x11_dir / "X0")) and x11_dir.is_dir():
             x11_nums = sorted(
-                (int(p.name[1:]), p.name[1:]) for p in x11_dir.glob("X*") if len(p.name) > 1 and p.name[1:].isdigit()
+                (int(p.name[1:]), p.name[1:])
+                for p in x11_dir.glob("X*")
+                if len(p.name) > 1 and p.name[1:].isdigit() and not _x11_socket_is_dead(p)
             )
             if x11_nums:
                 display = f":{x11_nums[0][1]}"

@@ -88,7 +88,9 @@ def _process_alive(record: dict) -> bool | None:
                     continue
                 cli = "ai_cli.main" in argv or any(Path(part).stem == "ai" for part in argv[:2])
                 if cli and (
-                    "session-reaper" in argv or "internal" in argv or ("sessions" in argv and "publish" in argv)
+                    "session-reaper" in argv
+                    or "internal" in argv
+                    or ("sessions" in argv and ("publish" in argv or "reconcile" in argv))
                 ):
                     continue
                 # Interpreters also run unrelated helpers with inherited markers.
@@ -292,6 +294,14 @@ def reconcile(*, names: set[str] | None = None) -> None:
     except Exception as exc:
         # Exception messages can contain process argv or environment values.
         state.LOGGER.warning("session reconciliation unavailable (%s)", type(exc).__name__)
+
+
+def correct() -> None:
+    """The local correction: settle vanished runs and recover final exits. No network."""
+    if not registry.registry_path().exists():
+        return
+    reconcile()
+    state.reconcile_safety()
 
 
 #: Hours a row whose session is proved gone stays listed; ``[session_registry]

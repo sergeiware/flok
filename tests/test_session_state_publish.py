@@ -197,11 +197,11 @@ def test_boot_relaunch_off_when_timer_installed_then_trailing_worker_is_enabled(
     if platform == "darwin":
         doc = plistlib.loads(next(iter(contents.values())))
         assert doc["RunAtLoad"] and doc["StartInterval"] <= 30
-        assert doc["ProgramArguments"][-1] == "--tick"
+        assert doc["ProgramArguments"][-3:] == ["sessions", "reconcile", "--publish"]
         assert doc["EnvironmentVariables"]["HOME"] == str(timer.Path.home())
     else:
         assert any(b"OnStartupSec=0" in text and b"OnUnitActiveSec=30s" in text for text in contents.values())
-        assert any(b"sessions publish --tick" in text and b"HOME=" in text for text in contents.values())
+        assert any(b"sessions reconcile --publish" in text and b"HOME=" in text for text in contents.values())
     assert timer.manage("install", runner=runner) == "installed"
     assert mtimes == {p: p.stat().st_mtime_ns for p in files}
     assert timer.manage("status", runner=runner) == "installed"

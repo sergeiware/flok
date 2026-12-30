@@ -58,6 +58,10 @@ INHERITED_TERMINAL_ALLOWLIST = {
         "its tmux pane (captured, Claude Code reads a pipe as --print and exits at once), and on "
         "Windows, which has no exec, the program the launcher hands off to"
     ),
+    ("session_peers.py", "_run"): (
+        "not the terminal: the peer command answers into an unlinked temporary file (a pipe would hold "
+        "the three second limit open on a child the command leaves behind) and its stderr is discarded"
+    ),
     ("extensions.py", "_run"): (
         "not the terminal: a launch extension writes to a temporary file (a pipe would hold the "
         "launch on a child the extension detaches), and each line is then reported under its "
