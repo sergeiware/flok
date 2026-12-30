@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import config, session_clients, session_naming, t3
+from . import config, session_clients, session_naming, session_registry, t3
 from . import name_registry as reg
 
 ENGINES = ("c", "g", "p", "cx")
@@ -110,14 +110,6 @@ def local_reading(row: dict, projects_root: Path) -> dict:
 
 
 def locate(registry: reg.Registry, query: str, host: str, *, projects_root: Path) -> Located:
-    located = _locate_terminal(registry, query, host, projects_root=projects_root)
-    threads, notes = t3.discover(config.load_config(read_only=True))
-    located.t3 = [row for row in threads if row["title"].casefold() == query.casefold()]
-    located.notes.extend(notes)
-    return located
-
-
-def _locate_terminal(registry: reg.Registry, query: str, host: str, *, projects_root: Path) -> Located:
     """All four readings for a name or a full title; ``row`` is None when nothing holds it."""
     notes: list[str] = []
     stale_tip = None
@@ -128,6 +120,40 @@ def _locate_terminal(registry: reg.Registry, query: str, host: str, *, projects_
         stale_tip = f"the registry is unreachable ({exc}); showing the last fetched tip"
         notes.append(stale_tip)
     row = _row_for(snapshot, query)
+    cfg = config.load_config(read_only=True)
+    records = session_registry.load_registry()["sessions"]
+    if row is not None and session_naming.machine_identity(host).matches(str(row.get("machine"))):
+        records = [*records, {**row, "cwd": str(projects_root / row["repo"])}]
+    threads, _, t3_notes = t3.lookup(cfg, records)
+    notes.extend(t3_notes)
+    matches = [
+        thread
+        for thread in threads
+        if (row is None or thread.get("launch_name"))
+        and (
+            query.casefold()
+            in {
+                str(thread.get("name", "")).casefold(),
+                str(thread.get("title", "")).casefold(),
+                str(thread.get("launch_name", "")).casefold(),
+            }
+            or (row is not None and thread.get("name") == row["title"])
+        )
+    ]
+    matches = list({(thread.get("project"), thread.get("threadId")): thread for thread in matches}.values())
+    if matches:
+        thread = matches[0]
+        local = {
+            "state": thread["run_state"],
+            "tmux": None,
+            "worktree": thread["worktree"],
+            "worktree_exists": None,
+            "transcript": None,
+            "frontend": "t3",
+            "threadId": thread.get("threadId"),
+        }
+        reach = {"rung": "t3", "send": thread["send"]}
+        return Located(row, local, None, reach, notes, stale_tip, matches)
     if row is None:
         held = {str(held_row.get("title")) for held_row in snapshot.rows.values() if held_row.get("title")}
         found = next((s for s in unregistered_sessions(projects_root, held) if s["title"] == query), None)
@@ -182,10 +208,23 @@ def liveness_reading(liveness: dict, target: str) -> str:
 
 
 def describe(located: Located) -> list[str]:
+    if located.t3:
+        lines = []
+        for thread in located.t3:
+            lines.extend(
+                [
+                    f"{thread['name']} [T3]",
+                    f"state      {thread['run_state']}",
+                    f"worktree   {thread['worktree'] or 'unknown'}",
+                    f"thread     {thread.get('threadId') or 'unknown'}",
+                    f"send with  {thread['send']}",
+                ]
+            )
+        return lines + [f"note       {note}" for note in located.notes]
     lines = _describe_terminal(located)
     if located.row is None and located.local is None:
         lines.extend(f"note       {note}" for note in located.notes)
-    return lines + [t3.describe(thread) for thread in located.t3]
+    return lines
 
 
 def _describe_terminal(located: Located) -> list[str]:

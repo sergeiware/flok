@@ -63,6 +63,7 @@ def finish(
         if existing is None:
             message, flags = t3.launch_arguments(engine, title, list(extra_args))
             existing = t3.start(config._project_root(Path.cwd()), title, message, flags, worktree=worktree)
+        t3.record_launch(session_id, config._project_root(Path.cwd()), existing)
         t3.remember(config._project_root(Path.cwd()))
         reporter.phase("session").outcome(t3.describe(existing))
     except t3.T3Error as exc:

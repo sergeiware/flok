@@ -1,7 +1,5 @@
 """Tests for scripts/lint_doc_alignment.py."""
 
-from pathlib import Path
-
 from scripts.lint_doc_alignment import check_alignment, extract_section
 
 SHARED_HEADINGS = [
@@ -65,7 +63,6 @@ class TestCheckAlignmentMatch:
         assert check_alignment(claude, gemini) == 0
 
 
-
 # ---------------------------------------------------------------------------
 # check_alignment — drift detection
 # ---------------------------------------------------------------------------
@@ -102,3 +99,10 @@ class TestCheckAlignmentDrift:
         )
         gemini.write_text("## Test Requirements\n\n- **`# pragma: no cover`** — ask before adding.\n", encoding="utf-8")
         assert check_alignment(claude, gemini) == 1
+
+    def test_given_neither_file_exists_when_checked_then_returns_zero(self, tmp_path):
+        assert check_alignment(tmp_path / "CLAUDE.md", tmp_path / "GEMINI.md") == 0
+
+    def test_given_only_one_file_exists_when_checked_then_returns_one(self, tmp_path):
+        (tmp_path / "CLAUDE.md").write_text("## CLI Conventions\n")
+        assert check_alignment(tmp_path / "CLAUDE.md", tmp_path / "GEMINI.md") == 1

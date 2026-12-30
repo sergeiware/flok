@@ -4,6 +4,7 @@ import json
 import subprocess
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -28,7 +29,8 @@ def runner():
     return CliRunner()
 
 
-def test_registered_session_when_cli_marks_then_list_and_published_ref_show_state(publishing, runner):
+def test_registered_session_when_cli_marks_then_list_and_published_ref_show_state(publishing, runner, monkeypatch):
+    monkeypatch.setattr("ai_cli.t3.shutil", SimpleNamespace(which=lambda name: None))
     _, remote, cfg, clock = publishing
     result = runner.invoke(
         _cli_group, ["sessions", "mark", "c-session-1", "exited", "-c", "manual_exit", "-e", '{"source":"test"}']

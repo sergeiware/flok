@@ -8,6 +8,7 @@ import subprocess
 import sys
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -319,6 +320,7 @@ def test_given_fresh_start_when_listed_then_startup_grace_preserves_run(stale_re
 
 @pytest.mark.parametrize(("code", "error"), [(1, b"permission denied"), (1, b"protocol version mismatch"), (2, b"")])
 def test_given_tmux_probe_error_when_listed_then_failure_is_not_absence(stale_record, monkeypatch, code, error):
+    monkeypatch.setattr("ai_cli.t3.shutil", SimpleNamespace(which=lambda name: None))
     monkeypatch.setattr(registry, "_local_session_alive", _LOCAL_SESSION_ALIVE)
     monkeypatch.setattr(
         registry.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, code, b"", error)

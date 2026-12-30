@@ -769,16 +769,22 @@ Exits with error if no session named `<session-name>` exists.
 
 ### ai sessions
 
-Open T3 threads appear by title with client `T3`. Discovery covers registered
+T3 sessions appear once with client `T3`, their running or settled state,
+worktree, thread ID and `t3 thread send ID "text"` command. Discovery covers registered
 projects, the current folder's project and projects where `ai` successfully
 started or reused a T3 thread. The latter paths are kept in `t3-projects.json`
 in the existing state directory, with locked updates safe for concurrent launches.
 Up to four projects are queried at once. A project T3 does not know has no
 threads and produces no warning during discovery or launch.
-`ai locate-session TITLE` also finds them and prints the thread ID and how to
-open it. JSON list results include `frontend: "t3"` for these threads. T3
-threads are read directly, without adding terminal registry records. If T3
-cannot be read, both commands report that and retain terminal results.
+`ai locate-session NAME` resolves the same session by its name or launch title.
+The launch registry stores the T3 thread ID and project; both commands join that
+record to the thread by ID, even after its title changes. Older records without
+an ID join only when exactly one thread matches the launch title and project.
+Ambiguous matches are reported. JSON preserves the existing command fields, with
+`frontend: "t3"`, the worktree and send command. If T3 cannot be read, both
+commands report that and show known T3 launches as unknown. Terminal results
+retain their usual meaning. Read-only T3 calls time out after two seconds per
+project, with up to four projects queried concurrently.
 
 Use `ai set-restart` to set a session's restart overrides and `ai explain-restart` to inspect its
 effective settings and decision history. See the [session restart guide](../session-restart.md).
