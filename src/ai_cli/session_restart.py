@@ -208,6 +208,32 @@ def records() -> list[tuple[Path, dict]]:
     return found
 
 
+def _codex_candidates(target: str | None) -> list[str]:
+    """Identify verified Codex sessions; discovery alone never authorizes restart."""
+    if not target:
+        return []
+    from . import live_sessions, session_registry
+    from .session import _session_slot_name
+
+    try:
+        census = live_sessions.live_codex_sessions()
+        if census is None:
+            return []
+        verified = {item["registry_record_id"] for item in census}
+        candidates = []
+        for record in session_registry.load_registry()["sessions"]:
+            name = record.get("name")
+            if record.get("kind") != "local" or record.get("id") not in verified:
+                continue
+            if not isinstance(name, str) or not name.startswith("cx-"):
+                continue
+            if target in (name, _session_slot_name("cx", name)):
+                candidates.append(name)
+        return candidates
+    except (OSError, ValueError, KeyError, TypeError, session_registry.RegistryError):
+        return []
+
+
 def attached_background_id(command_lines: list[list[str]]) -> str | None:
     """The background id named by a ``claude attach <id>`` command line, or None."""
     for argv in command_lines:
@@ -271,6 +297,11 @@ def resolve_target(target: str | None) -> tuple[Path, dict]:
         raise Refusal("identity", "no live target process")
     matches = live
     if not matches:
+        codex = _codex_candidates(target)
+        if len(codex) > 1:
+            raise Refusal("target", f"{len(codex)} candidates: {', '.join(codex)}")
+        if codex:
+            raise Refusal("codex-restart-unavailable", f"{codex[0]} found; restart safety is not yet proved")
         # The lookup only sharpens the refusal below, so a failure of any kind leaves it as it was.
         try:
             attached = _pane_attach_client(target)
