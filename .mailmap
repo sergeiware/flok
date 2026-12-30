@@ -1,0 +1,8 @@
+# Canonicalises historical author identities in this repository.
+#
+# t@t.com and test@test.com were leaked test-fixture git identities on early
+# commits; the commit-identity pre-commit hook now blocks new ones. History is
+# deliberately not rewritten. renovate[bot] is not mapped.
+sergeiware <6564880+sergeiwallace@users.noreply.github.com> <sergeiwallace@users.noreply.github.com>
+sergeiware <6564880+sergeiwallace@users.noreply.github.com> <t@t.com>
+sergeiware <6564880+sergeiwallace@users.noreply.github.com> <test@test.com>

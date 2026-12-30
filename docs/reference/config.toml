@@ -1,0 +1,690 @@
+## ai-cli-utils configuration
+
+[launch]
+## Refresh these Claude Code plugins before every start, including automatic restarts.
+## Each command has a 10-second timeout; failures warn and never prevent launch.
+## Example: ["example-plugin@example-marketplace"]. Empty refreshes nothing.
+# refresh_plugins = []
+allow_elevated = false
+
+[claude]
+# frontend = "terminal"
+## A file appended to Claude Code's system prompt on every launch, passed as
+## `--append-system-prompt-file <path>`. Read on every launch. A path that does not exist
+## is skipped (with one warning when this key is set here). "" or false turns it off; an
+## --append-system-prompt-file or --append-system-prompt given on the command line wins.
+# append_system_prompt_file = "~/.claude/system-prompt-append.md"
+
+[extensions]
+## Commands run once by every `ai c` launch, before the session starts, on the machine
+## that hosts the session. Read on every launch. Nothing listed: nothing runs.
+## Guide: docs/guides/launch-extensions.md.
+## on_error: what a failing extension does (a missing path or command, a non-zero exit,
+## a timeout). "fail" prints and logs an error and refuses the launch; "warn" prints and
+## logs a warning and the launch continues. Each extension may override it.
+# on_error = "fail"
+## Seconds each extension may run. One that starts something long-lived detaches it and
+## returns; the launcher stops one that is still running at the timeout.
+# timeout_seconds = 30
+## One table per extension, run in the order listed. path: the directory the command runs
+## in, absolute or relative to [project] projects_dir. command: the argument list, run
+## without a shell; a relative first element with a directory part (bin/start) resolves
+## inside path, a bare name (python3) is looked up on PATH.
+# [extensions.run.heartbeat]
+# path = "myextensions"
+# command = ["python3", "scripts/heartbeat.py", "--file", "heartbeat.txt"]
+# on_error = "warn"
+# timeout_seconds = 10
+
+[restart_session]
+## Safe restart defaults, read on every call. External commands belong in
+## restart-session.d/*.toml beside this file.
+# context_threshold_pct = 20
+# compaction_fresh_turns = 1
+# context_window_tokens = 0
+# settle_seconds = 60
+# min_uptime_seconds = 1800
+# cooldown_seconds = 3600
+# term_grace_seconds = 20
+# relaunch_timeout_seconds = 180
+# request_lifetime_floor_seconds = 1
+# mechanism = "kill"
+# pre_step = true
+# compaction_wait_seconds = 1800
+# auto = false
+# auto_interval_seconds = 600
+require_remote_control = true
+
+[naming]
+## Which session-name conventions `ai` accepts, read on every launch. During a cutover
+## both work. Modes (alias_convention, legacy_convention):
+##   both:        true,  "full" (default)
+##   alias only:  true,  "off"
+##   legacy only: false, "full"
+##   neither:     false, "off" (refuses new launches)
+## false + "reach" is invalid: reaching old slots alone cannot name a new session.
+## alias_convention: the {repo-alias}-{host-alias}-{slug?}-{N} form.
+## legacy_convention: the old {repo-alias}-{N} form, including a bare `ai c N`:
+##   "off"   never reached or created
+##   "reach" an existing old-named slot is still reached, nothing new is named that way
+##   "full"  also reached, and a launch with no host alias (or alias_convention = false)
+##           names the session the old way instead of refusing
+## auto_migrate: on an interactive `ai c N`, move a stopped old-form slot to the
+## alias form before launching it. Automatic restart and non-interactive launches
+## never migrate a slot.
+# alias_convention = true
+# legacy_convention = "full"
+# auto_migrate = true
+
+[migrate_session]
+## After `ai migrate-session` finishes, it looks for references to the old name left behind.
+## Read on every migration. references_command runs once per finished migration, as
+## `<argv> --old OLD --new NEW` in the migrated repository; it may rewrite references, and
+## prints `migrate-reference-left: <where>` for each it could not. A non-zero exit or any
+## such line makes the run report "finished with leftovers" and exit 1. Unset, the step is
+## skipped. The built-in scan of the repository's tracked files always runs and never
+## rewrites; a hit whose path matches a references_allow glob (a rename map, a naming
+## example) is not a leftover. The default allows .beads/**, where the migration's own
+## re-key comments name the old session.
+# references_command = ["python3", "~/bin/sweep_references.py"]
+# references_allow = [".beads/**", "docs/renames.md"]
+
+[relaunch]
+## When a Claude Code session exits with "Move to background and exit", the
+## conversation keeps running as a background session. On relaunch, ai attaches to
+## it instead of opening a second copy, but only after `claude agents --json` shows
+## the session live. Read on every relaunch.
+## Optional: a command that names the background session id. It is run as
+## `<command> --session <ai session name> --pane-capture <file>`, where the file
+## holds the pane text (scrollback included). Exit 0 with exactly one 8-character
+## id on stdout is an answer; anything else is no answer. Exit 3 is the command
+## saying nothing is pending for this session, which is recorded in the launch log,
+## not shown; any other non-zero exit, a timeout, a command that cannot run or one
+## that prints something other than one id is a warning, quoting its last stderr
+## line, and reaches the launch log too. The id is only a hint: it is attached only if
+## `claude agents --json` lists it as a live background session. Unset (the default) skips the command; ai then attaches only when exactly
+## one live background session has this session's name and directory.
+# background_session_resolver = "/path/to/resolver-command"
+# background_session_resolver_timeout_seconds = 10
+## Seconds a relaunch holds instead of resuming beside a live background copy (a busy
+## copy, several matches, an unreadable agents list) before it parks and says why.
+# background_hold_timeout_seconds = 300
+## Maximum resolver attempts before the same hold parks. With the five-second retry
+## interval, the default normally parks within one minute even if the clock stalls.
+# background_hold_max_attempts = 12
+## Seconds before relaunch resolution in which an idle row with a pid can be recognized
+## as the copy created by the exiting client. Older matching rows remain ambiguous.
+# background_exit_copy_window_seconds = 30
+## Seconds allowed for each fresh AI_HOST lookup (login shell, then tmux).
+## Read at every agent launch; unavailable values leave the inherited host in place.
+# host_refresh_timeout_seconds = 5
+## Where a parked relaunch appends its one-line record (default: relaunch-hold.log in the
+## launcher's state directory).
+# background_hold_log = "/path/to/log"
+
+[codex]
+# frontend = "terminal"
+
+[codex.headless]
+## A Codex session started with --detached runs in the shared Codex daemon with no terminal
+## UI, so every client of the account can read and prompt it. false starts the terminal UI.
+# enabled = true
+
+[codex.publisher]
+
+[codex.sandbox]
+## Extra writable paths for sandboxed Codex sessions, read on every launch.
+## Use absolute paths or paths starting with ~/. The session checkout is added
+## automatically. List each tool's state directory and each existing shared lock
+## file that needs writes. Configuring this list also disables implicit temp roots.
+# writable_roots = ["~/mytools/state", "~/myproject/.git/tool.lock"]
+
+[agy]
+# command = "agy"
+# confined = false  (true, or `ai g -K`: run Linux interactive sessions through launcher, not agy directly)
+# launcher = "agy-run"
+
+[pi]
+## Provider and optional model passed to `pi` on launch. Newer pi releases require
+## `--model <pattern>` whenever `--provider <name>` is supplied; when `model` is
+## unset on those releases, `--provider` is omitted so pi uses its own configured
+## default. Run `pi auth check --provider <name>` to verify provider readiness.
+# provider = "openai-codex"
+# model = ""
+
+[project_prefixes]
+## Task-prefix overrides, keyed by project directory name. Consulted before the
+## project registry and before the default 3-character truncation. Use these when
+## two repositories would otherwise collapse to the same prefix (for example
+## "myapp-frontend" and "myapp-backend" both truncate to "mya").
+# myapp-frontend = "mfe"
+# myapp-backend = "mbe"
+
+[project_registry]
+## Repository-root → task-prefix registry. Add entries with `ai register`;
+## do not derive prefixes from directory names. Example:
+## "<home>/projects/myproject" = { prefix = "MYPROJECT", type = "tool" }
+
+[behavior]
+## Enable system notifications on task completion
+notify_on_exit = true
+
+[notifications]
+os_fallback = true
+url_schemes = ["https", "http", "file", "vscode"]
+## Command that posts the desktop notification instead of the native banner or Windows toast.
+## It runs with the title and body appended; "{feature}" in any element becomes the caller's
+## feature class ("general" unless the caller names one), and a leading "~" in the program is
+## expanded. A command that cannot be found posts nothing and is reported. Empty uses the
+## native banner or toast.
+# command = ["my-notifier", "--feature", "{feature}"]
+
+[notifications.windows]
+app_id = ""
+
+[quota]
+## State file the statusline writes from Claude Code's rate_limits payload; `ai quota publish`
+## reads it on every call. A window counts as current while its newest reading is at most
+## max_age_seconds old and its reset time has not passed.
+# state_file = "~/.claude/state/quota.json"
+## State file written by `ai quota render-statusline` from Antigravity's statusLine quota payload.
+## Defaults to $XDG_STATE_HOME/ai-cli-utils/agy-quota.json (e.g. ~/.local/state/ai-cli-utils/agy-quota.json).
+# agy_state_file = "~/.local/state/ai-cli-utils/agy-quota.json"
+# max_age_seconds = 1800
+## Fallback weekly reset anchor, used until a reading carries its own reset time.
+# reset_anchor_utc = "2026-04-04T06:00:00Z"
+
+[worktree]
+## Enable automatic git worktree isolation for new sessions
+enabled = true
+published_branch_sync = "report"
+## Prefix of the git-config markers your worktree tooling writes on a session's branches
+## (branch.<branch>.<prefix>-session-home, branch.<branch>.<prefix>-agent-worktree) and of
+## its <prefix>-provenance.json file, and of the .<prefix>-checkout record a venv kept in a
+## shared store (.venv links into it) carries to name its checkout. `ai migrate-session`
+## rewrites them; unset, it leaves no such markers to rewrite.
+# marker_prefix = "myenv"
+## Each new session worktree of a uv-locked project gets its own .venv from `uv sync --frozen`
+## run inside it, so one session's sync never rewrites another's imports. "link" shares the
+## main checkout's .venv instead (every session then changes one environment).
+# venv = "private"
+## Seconds that first `uv sync` may take before the launch stops and says so.
+# venv_sync_timeout_seconds = 900
+
+[copier]
+pr_push_timeout_seconds = 900
+
+[direnv]
+## Preflight direnv on session launch: when a .envrc applies but direnv is not
+## usable, try one unattended install (scoop/winget/choco, brew, or the system
+## package manager when running as root) and otherwise print per-OS remediation.
+## A launch is never blocked by this -- direnv only supplies the project
+## environment, so its absence degrades a session rather than ending it.
+## Before every agent start (launch and restart alike) the .envrc of a session
+## worktree is approved when its content matches the repository root's copy or
+## the one on origin/HEAD; one that cannot be approved stops the start and names
+## the `direnv allow` command to run after reviewing it.
+##
+## Set false to skip the preflight and the approval entirely on this machine.
+## Equivalent one-offs: AI_CLI_SKIP_DIRENV=1 in the environment, or -D/--no-direnv
+## on the launch.
+## Note direnv always evaluates .envrc in a bash sub-process, so a Windows host
+## additionally needs bash on PATH (Git for Windows supplies one).
+# enabled = true
+
+[worktree_upstream]
+## Integration branch for session worktrees, keyed by repository directory name.
+## A new worktree is based on, and tracks, this branch instead of "main". Set it
+## for any repository whose routine work does not land on main directly -- for
+## example a shared repository on a pull-request workflow, where main is the
+## branch nobody pushes to. When a repository is absent from this table, the
+## branch its own checkout is on is used, and "main" only when that is main.
+# myproject = "workspace"
+
+[session]
+## Limits launch-time auxiliary-state housekeeping only; it never ends a tmux
+## session. `ai c` keeps the independent stale-session reaper running.
+stale_session_timeout = 15
+## Wrap sessions in tmux? Default true. Set false to make bare mode the default
+## (equivalent to always passing -b/--bare). tmux is a C binary and cannot be
+## installed by pip/uv, so machines without it should set this false.
+## Trade-off: without tmux you lose detach/reattach (`ai ls`, `ai attach`),
+## sessions surviving a dropped SSH connection, and remote access from another
+## device. If you only run sessions in a local terminal, false is fine.
+# use_tmux = true
+## Allow a harness-owned pty to carry the auto-compact prompt injection on the bare
+## paths? Default true. A session's submission transport is fixed by the terminal
+## that owns it and cannot be added later, so `ai c` requires EITHER tmux or a pty
+## and refuses at launch when it can get neither. Setting this false makes tmux the
+## only accepted transport: every bare launch is then refused rather than started
+## without a way to compact. The pty carries the submission only -- your own
+## terminal stays the terminal, and the pty path gives you no detach/reattach and no
+## scrollback (install tmux for those).
+# use_pty = true
+## Restart Claude Code when it exits inside a tmux session? Default true; missing also
+## means true. false lets the session end at the agent's next exit. The supervisor reads
+## this from this file at every exit, so a change applies at the next exit, no relaunch.
+# auto_restart = true
+## After a clean exit (/exit, Ctrl+D, or Claude Code's own double Ctrl+C, which all return
+## 0), wait this many whole seconds before restarting; one Ctrl+C in that window ends the
+## session instead (so does `ai exit-session`). 0 restarts at once. Default 3. Read at
+## every clean exit, so a change applies at the next one.
+# restart_stop_window_seconds = 3
+## Seconds an `ai c` launch waits while another launch of the same session is between
+## its worktree sync and its tmux handoff. It then reattaches to the session that launch
+## started, or, if the wait runs out, refuses and names the other launch's pid. Default 120.
+# launch_lock_timeout_seconds = 120
+## On Linux with a systemd user manager, run each session's agent in its own transient
+## scope under `ai_cli-<session>.slice`. Default true; set false to disable scopes.
+# per_session_scope = true
+
+# [session.cgroup]
+## Optional Linux systemd cgroup v2 resource limits applied at runtime to each session's
+## `ai_cli-<session>.slice` (covering both the agent scope and sibling tool cgroups).
+## Omit or leave commented out to apply no resource caps. Ignored on macOS and Windows.
+# memory_high = "8G"
+# memory_max = "12G"
+# memory_swap_max = "0"
+# tasks_max = 512
+# cpu_quota = "200%"
+
+[resume_restore]
+## A command run before every Claude Code resume (`ai c`, its automatic restarts and the
+## bare launch), for a deployment that archives idle transcripts, for example as
+## <session-id>.jsonl.zst. Point it at your own restore tool. "{session_id}" in any
+## argument is replaced by the session's id. It runs without a shell: when no live
+## transcript is the one to resume, once for each archived <session-id>.jsonl.zst in the
+## session's project directory before choosing again; then for the session being resumed. Exit 0: the resume goes ahead.
+## Any other exit, or a timeout: the resume stops and its output and exit status are
+## printed. Read on every resume. Unset: nothing runs. Guide: docs/guides/resume-restore.md.
+# command = ["restore-transcript", "--session-id", "{session_id}"]
+## Seconds the command may run before it is stopped and the resume refused. Default 300.
+# timeout_seconds = 300
+
+[session_register]
+## A command run after launch confirmation by Codex (`ai cx`) and headless
+## Antigravity for deployments with a registry of live agent sessions.
+## The hook runs inside the client. Confined Antigravity sessions register through their
+## host bridge after confirmation. A resumed Antigravity session confirms on its
+## first user turn.
+## "{client}" in any argument is replaced by the client name. The command runs without
+## a shell, and its output is captured. A failure or timeout prints one warning line
+## and the session starts unregistered. Unset: nothing runs.
+# command = ["register-session", "--client", "{client}"]
+## Seconds each command may run before it is stopped. Default 15.
+# timeout_seconds = 15
+## Run each time the launcher starts an agent process, for every client. "{name}" is the
+## session name, "{client}" one of claude, codex, agy or pi, "{pid}" the agent process,
+## "{session_id}" the client's own session id and "{pane}" the tmux pane. An argument whose
+## placeholder has no value is left out, so write an optional one as "--pane={pane}".
+# start_command = ["register-session", "up", "{name}", "--client", "{client}", "--pid", "{pid}", "--pane={pane}"]
+## Run when a session ends for good: a manual exit, not a restart, reboot or wind-down.
+# exit_command = ["register-session", "retire", "{name}"]
+
+[stale_ref_lock]
+## A command that proves a stale git ref lock may be deleted, and deletes it. Before a launch
+## syncs its worktree, every ref lock at least an hour old in the worktree's git dirs
+## (packed-refs.lock, refs/**/*.lock) is appended to the command as an argument. A git killed
+## inside its ref update leaves such a lock, and every later fetch fails on it. The command
+## runs without a shell; its output is reported on one warning line and the sync goes on.
+## Unset: the locks stay and the warning names them.
+# command = ["prove-stale-lock", "rm"]
+## Seconds the command may run before it is stopped. Default 180.
+# timeout_seconds = 180
+
+[tmux]
+## The multiplexer executable every tmux call runs: the launch, attach, ls and every
+## query. Read on every call. Unset or empty: `tmux`, found on PATH. Set it where more
+## than one build answers to `tmux` (on Windows psmux installs tmux.exe, pmux.exe and
+## psmux.exe, and an MSYS2 tmux may also be on PATH), so every shell on this machine
+## runs the same one. A bare name is looked up on PATH; a path is used as given. A
+## binary that does not exist is refused by name, never replaced by the tmux on PATH.
+# binary = "<userprofile>/AppData/Local/Microsoft/WinGet/Links/psmux.exe"
+## One machine's value, by its [machine] host_id, overriding the one above on that
+## machine. Useful when one config.toml is shared between machines.
+#[tmux.hosts.my-laptop]
+# binary = "/opt/homebrew/bin/tmux"
+
+[session_names]
+## Every key here ships commented out. Unset, a key comes from the shared name
+## registry's policy file: its [hosts.<host id>] table, then its [defaults]. A key
+## set here overrides that policy on this machine.
+## Name each new session with a short human first name in place of an index:
+## {repo-alias}-{host-alias}-[{label}-]{name}, for example myproject-box-ada.
+## A name is unique on every machine that shares a name registry. Set false and a new
+## session is refused, never given an index; an existing index session still reattaches.
+## -S/--session-names overrides false for one launch. Built-in default: true.
+# enabled = true
+## With a label (`ai c review`): "keep" names the session myproject-box-review-ada,
+## "drop" names it myproject-box-review. -w/--with-name and -u/--no-name override it.
+# name_with_label = "keep"
+## Name length limits, used only where no shared name registry exists. A shared
+## registry's limits apply to every machine that uses it, and these then have no effect.
+# min_name_length = 3
+# max_name_length = 4
+## Session names skipped by automatic launch pickers (ai c, ai cx, ai p, ai g),
+## even when no live session currently holds them. Read on every call and matched
+## case-insensitively; explicit -N/--name still allows launching one directly.
+# reserved = ["ada", "max"]
+## Seconds one push of a shared name registry may take before the registry counts as
+## unreachable, read on every push. Separate from the registry's publish timeout. A
+## fetch's budget and retries are the [retry.registry_fetch] policy (README, Retries).
+# registry_push_timeout_seconds = 60
+## Seconds a host's first clone of a shared Dolt registry may take; 60 by default,
+## 300 on Windows.
+# registry_clone_timeout_seconds = 60
+
+[session_restart]
+relaunch = "if_running"
+reattach = "if_running"
+if_running_after = ["machine_reboot", "terminal_quit_or_crash"]
+
+[session_relaunch]
+on_boot = false
+causes = ["host_reboot", "terminal_quit_or_crash"]
+network_wait_seconds = 120
+network_probe = "api.anthropic.com:443"
+boot_after_units = []
+## Automatic startup defaults to false for antigravity and true for claude, codex, and pi.
+# on_boot_by_family.antigravity = true
+
+[session_relaunch.exit_persistence]
+## Bounds for final-exit persistence, captured before loading the project environment.
+deadline_seconds = 30.0
+command_timeout_seconds = 10.0
+backoff_seconds = 0.25
+max_backoff_seconds = 2.0
+
+[session_relaunch.publish]
+repo = ""
+remote = "origin"
+ref_prefix = "refs/heads/fleet-sessions/"
+debounce_seconds = 60
+## Seconds after which an unchanged snapshot is published again, so readers can
+## tell a quiet host from a silent one. A listed snapshot older than 2.5 times this
+## is marked stale. 0 turns the republish off and marks after 7 days.
+heartbeat_seconds = 600
+host = ""
+
+[session_registry]
+## Hours a session row stays in `ai sessions list` once its session is proved gone
+## (no tmux session and no agent process; for a remote row, the host's tmux has no
+## such session). A row from an earlier boot counts from this boot's start. Read on
+## every call; 0 keeps every row.
+# stale_row_retention_hours = 72
+
+[sessions_list]
+## How `ai sessions` and `ai sessions list` choose, group and order their rows. Read on
+## every call; a flag on the command overrides each one. Reference:
+## docs/reference/sessions-list-defaults.toml.
+## Grouping keys, outer to inner (-g/--group-by): string or list of "activity", "host", "status", "relaunch", "client", "repo", or "none".
+group_by = ["activity", "host"]
+## Sort keys, first key first: "activity", "host", "client", "status", "repo", "name",
+## "changed" (newest first), "relaunch" and "cause" (optional ":asc" or ":desc", -s/--sort-by).
+sort_by = ["host", "client", "status", "repo", "name"]
+## Request "host", "group" or "fleet". The [machine] profile limits the effective scope.
+scope = "group"
+## Fallback member ID or SSH alias when [machine] session_group_members is unset.
+## Empty uses the default remote machine, when configured.
+group_host = ""
+## Displayed columns, in display order (-C/--columns): "host", "client", "repo",
+## "name", "status", "cause", "changed" and "relaunch".
+columns = ["host", "client", "repo", "name", "status", "cause", "changed", "relaunch"]
+## An SQL WHERE body that rows must match; empty keeps every row, active and inactive.
+## "status = 'active'" lists running sessions only; -F/--sql-filter replaces it and -a/--all drops it.
+filter = ""
+
+[sessions_list.status_groups]
+## Ordered status-to-section mapping used by the "activity" group/sort key.
+active = ["running", "relaunched"]
+inactive = ["stale", "exited", "stopped", "unknown"]
+
+[sessions_reuse]
+## A launch with a new name is refused while a stopped session for the same client and
+## repo can be resumed; -O/--new-session-override "REASON" starts one anyway. A peer
+## machine is asked over SSH with this command: exit 2 means it is too busy, and its
+## sessions then do not block a launch here. Empty only checks that the peer answers.
+# busy_command = ""
+## Login shell that runs busy_command on the peer.
+# shell = "bash"
+
+[session_slug]
+## An AI session may not start a session whose name carries a descriptive slug, as in
+## myproject-box-review-alpha. -l/--slug-approval TASK allows one when this command, run
+## with `--task TASK --slug SLUG`, exits 0. Empty refuses every such launch. A person at a
+## terminal is never asked.
+# approval_command = []
+
+[stale_session_reaper]
+## The independently supervised reaper evaluates candidates in observe mode by
+## default. `ai c` starts its Circus watcher when needed. On native Windows,
+## where tmux is unavailable, startup is a no-op.
+## Set mode = "reap" only after reviewing observe-mode logs.
+mode = "observe"
+## A heartbeat must be older than this same-boot monotonic interval before it can
+## corroborate an ended pane-leader snapshot.
+stale_after_seconds = 600
+
+[remote]
+## Default alias for remote AI sessions. Each machine lives under
+## [remote.machines.<alias>]. `ai c -R` uses this machine; pass
+## `ai c -R -m <alias>` to choose another configured machine for one launch.
+# default = "server"
+
+#[remote.machines.server]
+## Remote server for AI sessions
+# host = "1.2.3.4"
+## Publication host ID when the SSH alias and the snapshot ref use different names.
+# host_id = "host-b"
+# user = "ubuntu"
+# port = 22
+# identity_file = ""
+# transport = "mosh"     # "ssh" or "mosh"
+# project = "my-project" # default project (directory name under ~/projects/)
+## Optional VS Code Remote-SSH/SSH config alias for iTerm2 Cmd-click routing.
+# vscode_authority = "server"
+## VPN poll interval in seconds for the watch-vpn daemon (default: 3)
+# vpn_poll_interval = 3
+## SSH keepalive for the interactive session. An established session sends
+## nothing while you read rather than type, and an idle flow is what gets reaped -- by a
+## managed SSH channel's idle timeout (20 minutes by default), or by a NAT or corporate
+## firewall on a shorter one, which shows up as `Shared connection to <host> closed.` The
+## probes both detect a dead peer and, being real traffic, stop the flow counting as idle.
+## Lower the interval on a network that disconnects sooner than the default survives.
+# server_alive_interval = 30
+## How many unanswered probes before ssh gives up (default: 3, so 3 x interval).
+# server_alive_count_max = 3
+## Reattach after a dropped link. The remote session runs under tmux, so a
+## dropped connection leaves it detached and intact -- reattaching loses nothing. Bounded so
+## a host that is genuinely gone produces a few attempts rather than an infinite loop.
+## Applies to the `transport = "ssh"` path; mosh already survives a drop by design.
+# reconnect_attempts = 10
+## Seconds before the first reattach; doubles per attempt, capped at 30s.
+# reconnect_backoff = 2
+## A connection that stayed up this many seconds was working, so the drop that ends it starts
+## a fresh attempt budget: the budget bounds one outage, not the life of the session.
+# reconnect_stable_seconds = 300
+## A failed attempt whose ssh/ProxyCommand stderr names an expired or rejected credential
+## does not spend reconnect_attempts: re-authenticate and it reattaches by itself. It keeps
+## retrying (30s backoff, doubling to 15 minutes) for up to this many seconds of continuous
+## credential failure, which should outlast your credential's own lifetime.
+# reconnect_auth_wait_seconds = 14400
+## Case-insensitive regexes that mark stderr as a credential fault. Replaces the built-in
+## list (expired tokens, failed SSO refresh, "Permission denied (") when set.
+# reconnect_auth_patterns = ["token (has |is )?expired", "permission denied \("]
+## A failed attempt whose stderr says this machine's network is down (no route, no name
+## resolution, a connect timeout) does not spend reconnect_attempts either: after a laptop
+## wakes, wifi or VPN can take longer to return than the whole attempt budget lasts. It
+## retries (5s backoff, doubling to 60s) for up to this many seconds of continuous network
+## failure, then gives up with a message naming the network.
+# reconnect_network_wait_seconds = 14400
+## Case-insensitive regexes that mark stderr as a network-down fault. Replaces the built-in
+## list ("Network is unreachable", "No route to host", "Could not resolve hostname", connect
+## timeouts and similar) when set. Credential patterns are checked first.
+# reconnect_network_patterns = ["network is unreachable", "no route to host"]
+## A failed attempt whose ssh child was killed by a signal on this machine (exit -9 is
+## SIGKILL), or whose handshake timed out during banner exchange, is this machine killing
+## or starving its own ssh, as under a load far past its core count. It does not spend
+## reconnect_attempts: it retries (5s backoff, doubling to 60s, jittered) for up to this
+## many seconds of continuous local failure, naming the signal and the load, then gives up.
+# reconnect_local_wait_seconds = 14400
+## Case-insensitive regexes that mark stderr as a local fault. Replaces the built-in list
+## ("timed out during banner exchange") when set. Checked before the credential and network
+## patterns; a signal exit always counts.
+# reconnect_local_patterns = ["timed out during banner exchange"]
+
+[sync]
+## Remote host for cc sync (SSH user@host format). Derived from the default remote machine if not set.
+# remote_host = "user@host"
+# staging_dir = "~/.claude-sync-staging"
+# remote_url = "ssh://user@host/home/user/.claude-sync-staging.git"
+##
+## Start the sync watcher automatically when a session launches. Default true.
+## Set false on a machine that does not participate in session sync at all: the
+## launch then starts no watcher, while `ai sync push`, `pull` and `watch` remain
+## available by hand. Sync moves CC session data between machines, so a single-machine
+## setup has nothing for it to do.
+# auto_watch = false
+
+[project]
+## Name of the main project directory
+# main_project = "myproject"
+## Base directory for all projects (default: ~/projects)
+# projects_dir = "~/projects"
+## Path to a persistent, version-controlled project registry shared by every
+## machine. Prefix resolution prefers it over the main-project registry and over
+## [project_registry] below, and it is read wherever you happen to be -- the
+## repository holding it does not have to be the working directory. Use the same
+## [[projects]] schema as the main-project registry:
+##     [[projects]]
+##     name = "myproject"
+##     task_prefix = "MYPROJECT"
+# fleet_registry = "~/projects/myconfig-repo/config.toml"
+## The sibling repository under projects_dir that supplies your environment's shared
+## tooling: its config/machine-host-aliases.toml is the authoritative host-alias registry,
+## and its scripts/dolt_server.py is run when present.
+## Unset: those are looked for only in the current repository, and every sibling's alias
+## registry is read with equal weight.
+# environment_repo = "myenv"
+
+[firstmate]
+## Settings for `ai c -F` / `-F/--firstmate`. A chief launch that needs one of these and finds
+## it unset refuses and names it; nothing here has a built-in default.
+## The repository every chief launches into, whatever repository you run the command from.
+# project = "myenv"
+## The session-name segment that marks a chief: `ai c chief`, `ai c chief-ada`.
+# session_name = "chief"
+retired_session_names = []
+## The registry records the chief as <instance_key_prefix>/<machine-key>.
+# instance_key_prefix = "example-chief"
+## Directory holding one chief home per machine key; relative to $XDG_STATE_HOME unless
+## absolute or starting with ~. -H/--fm-home names a home directly instead.
+# homes_dir = "myenv/firstmate"
+
+[messaging]
+## auto: the local SQLite bus on Windows, NATS at nats_servers elsewhere; "nats" or "local"
+## picks one. Read on every call. A Windows machine with a NATS server sets "nats".
+backend = "auto"
+nats_servers = ["nats://localhost:4222"]
+## Machine ids (see [machine] host_id) that open an SSH tunnel to the remote machine when the
+## local NATS port is unreachable; read on every connect, empty opens none. Never on Windows:
+## forward the port yourself (ssh -NL 4222:localhost:4222) and set backend = "nats".
+# tunnel_hosts = ["my-workstation"]
+## Local port of the NATS SSH tunnel, started on demand when set; unset starts none.
+# tunnel_port = 4223
+
+[messaging.local]
+retention_days = 7
+max_events = 100000
+poll_seconds = 2.0
+
+[machine]
+## Identifier for this machine, written once and never re-detected: from AI_HOST, then the
+## marker_file below; set manually to override. Never the hostname: an unidentified machine
+## is "unknown" and nothing is written. Former ids and session aliases resolve to the
+## full machine name (README "Machine identity").
+## Example values: "laptop", "build-server"
+# host_id = ""
+## A file your provisioning writes holding this machine's host id, read when AI_HOST is
+## unset (a git hook, a cron job or an agent shell often has no login profile). Unset: no
+## marker is read.
+# marker_file = "/etc/myenv/machine"
+## OS type for this machine. Auto-detected from sys.platform on first run.
+## Values: "windows", "macos", "linux"
+# os_type = ""
+## "personal" permits group listing by default. "work", "client", and unset are host only.
+# profile_class = "personal"
+## Personal profiles can restrict listing to "host" or explicitly permit "fleet".
+# sessions_list_scope = "group"
+## Set the same publication host IDs on each machine in the host group, including
+## machines with no outbound SSH target. A configured SSH alias can use host_id above.
+# session_group_members = ["host-a", "host-b"]
+
+[sidecar]
+## Start the optional wake sidecar during a local session launch.
+enabled = false
+## Use "machine", "session" (a detached tmux watcher per session), or "both".
+mode = "machine"
+## Declare that the operating system starts the sidecar instead of the launcher.
+boot = false
+## The sidecar runs through the agent-wake command on PATH (`agent-wake service`). Once agent-wake is
+## installed, its own service configuration is authoritative; these values only decide whether a
+## missing agent-wake is reported.
+
+[update]
+## Additional venv paths to install ai-cli-utils into after 'ai update'
+## Useful if you have tools or virtual environments that depend on ai-cli-utils
+# extra_venvs = ["<home>/projects/mytool/.venv"]
+
+[cdp]
+## Chrome/Chromium binary path for CDP debug server (auto-detected if not set)
+# binary_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+## Ordered fallback list instead of one pin: the first path that exists is used (ignored when binary_path is set).
+# binary_paths = ["/usr/bin/google-chrome", "~/.local/share/chrome-for-testing/chrome/linux-152.0.7977.64/chrome-linux64/chrome"]
+## Persistent Chrome profile directory for CDP sessions (default below)
+# profile_dir = "~/.local/share/ai-cli-utils/chrome-profiles/automation"
+## Port `ai cdp start` opens when -p/--port is not given.
+# port = 9222
+# wm_class = "cdp-chrome"  # Linux window class and Wayland app ID
+## On Linux, refuse to start Chrome on a profile that has cookies when the secret service is unreachable or locked.
+# keyring_preflight = true
+## Pass --restore-last-session so session-only cookies survive a restart.
+# restore_session = true
+## Append a list of browser flags. A value beginning with ~/ expands to the home directory.
+# extra_args = ["--load-extension=~/my-extension"]
+## Pass --password-store=<value> to Chrome (for example gnome-libsecret); unset leaves Chrome to choose.
+# password_store = "gnome-libsecret"
+
+[workspace]
+## VS Code .code-workspace file paths for 'ai ws pull'
+## local_path is the default; --remote uses remote_path; --workspace PATH overrides both
+# local_path = "~/projects/myorg/local.code-workspace"
+# remote_path = "~/projects/myorg/remote.code-workspace"
+
+[usage_api]
+## REST API base URL and key for pushing CC usage events.
+## Obtain from your usage-tracking backend instance.
+## This section was renamed; if your own config.toml has a filled-in predecessor
+## section for it, see the CHANGELOG [Unreleased] entry for the old header name.
+# api_url = "https://usage.example.com"
+# key = "<your-api-key>"
+
+[dolt_server]
+## Explicit path to scripts/dolt_server.py, the optional local Dolt sql-server
+## supervisor run before each session launch (ai c/g/p/cx). Only needed when it is
+## not in the [project] environment_repo checkout under projects_dir (default
+## ~/projects) -- otherwise it is found there automatically.
+## Read fresh on every launch, so editing this takes effect immediately: no CC
+## session or agent needs to restart, unlike an environment-variable override.
+# script_path = "~/projects/myenv/scripts/dolt_server.py"
+
+[copier_update]
+## Name of the repository under projects_dir that holds the canonical readme-sync
+## configuration (config/canonical-readme-sync.toml). 'ai copier-update' skips the
+## template files that configuration mirrors from that repository. The shipped default
+## is read from the package's copier-update.toml; set this to override it for one machine.
+# canonical_source_repo = "my-source-repo"
+## Standing task ID written as a "Beads:" line into each new update pull request,
+## per GitHub repository. A repository with no entry gets no line.
+# [copier_update.pr_tasks]
+# "owner/myproject" = "EXAMPLE-build"

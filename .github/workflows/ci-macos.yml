@@ -1,0 +1,284 @@
+name: CI (macOS)
+
+# The macOS half of CI, split out of ci.yml; job names and the required `test-macos` check
+# are unchanged. No push-to-main trigger: the merge queue already ran it on that tree
+# (docs/procedures/github-actions-status.md, "macOS runs once on the merge path").
+#
+# Every job's `runs-on` follows the hosted-first fallback contract with the OS key
+# `macos`: attempt 1 always asks for the GitHub-hosted label, and a later attempt of a
+# trusted run asks for a self-hosted label set only when the repository variable
+# CI_FALLBACK_RUNS_ON authorizes that exact run, attempt and OS key. Steps guarded by
+# `runner.environment` are the self-hosted variants; on a GitHub-hosted runner every
+# job runs the steps it always ran. docs/procedures/github-actions-status.md describes
+# the contract, and tests/test_ci_runner_fallback_contract.py pins it.
+on:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels that pull request's older run of this
+# workflow. Any other event gets a group of its own, so a scheduled or dispatched run
+# never cancels or waits on another run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-macos', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      shard_count: ${{ steps.plan.outputs.shard_count }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - name: Use a job-scoped home on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/dolt-root"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+          echo "DOLT_ROOT_PATH=$RUNNER_TEMP/dolt-root" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+      - if: runner.environment == 'github-hosted'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          python-version: "3.14"
+      - name: Install uv on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        env:
+          UV_INSTALLER_GITHUB_BASE_URL: https://github.com
+          UV_INSTALL_DIR: ${{ runner.temp }}/uv-bin
+          UV_NO_MODIFY_PATH: "1"
+          UV_DISABLE_UPDATE: "1"
+        run: |
+          curl -LsSf --retry 3 https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
+          sh "$RUNNER_TEMP/uv-installer.sh"
+          "$UV_INSTALL_DIR/uv" --version
+          echo "$UV_INSTALL_DIR" >> "$GITHUB_PATH"
+      - id: plan
+        name: Plan the test selection
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.head_ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          uv run --no-project python scripts/select_tests.py plan -e "${{ github.event_name }}" -o macos -g "$GITHUB_OUTPUT" -R "${{ github.repository }}" -H "$HEAD_REF" -A "$PR_AUTHOR" -P "$PR_HEAD_REPO" -F "$RUNNER_TEMP/pr-body.md" -j select-plan.json -m "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: select-plan
+          path: select-plan.json
+          if-no-files-found: ignore
+
+  # The macOS suite runs as up to four shards in parallel, like Windows, and `test-macos`
+  # below is the one check that reports for both, so the required-check name did not
+  # change. A pull request gets the shards its selected files need by count and by
+  # their measured seconds in config/test-durations-macos.json: a heavy selection on one
+  # shard passed the 45-minute cap at 97% with no failing test.
+  test-macos-shard:
+    name: test-macos (shard ${{ matrix.shard }})
+    needs: plan
+    if: needs.plan.outputs.shard_count != '0'
+    runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-macos', github.run_id, github.run_attempt)] || 'macos-latest' }}
+    strategy:
+      # A failure in one shard should not cancel the other: both results are wanted.
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    # A REQUIRED CHECK as of, alongside `lint`, `test` and
+    # `test-windows`. It used to carry `continue-on-error: true` because it was
+    # expected to be red when first added and a job permitted to fail
+    # cannot gate anything -- so promoting it meant removing that flag, not merely
+    # naming it in branch protection. Requiring a job that is allowed to fail is how
+    # a required check gets quietly disabled.
+    #
+    # The promotion trigger the flag used to carry was "once is fixed and
+    # this job stays green across two weeks of PRs". It was met early on the first
+    # half and short on the second: the operator chose all three platform tiers
+    # deliberately, and the pytest step itself (not merely the job conclusion, which
+    # `continue-on-error` would have painted green regardless) passed on run
+    # 36290320909 and on PR #193.
+    #
+    # Why it exists at all: two recent defects were invisible to a
+    # ubuntu + windows matrix.'s macOS half, and, where
+    # test_supervisor_terminal_handoff fails 5 of 6 on macOS while both covered
+    # platforms pass. macOS is also the platform the iTerm2 and tmux surface
+    # actually targets, so it was the least covered and most exercised OS.
+    #
+    # macOS runners are the slowest and the most expensive per minute, so bound a
+    # hang rather than discovering it on the bill. Healthy runs reached 19 minutes by
+    # 2026-10. By 2026-11 the suite had grown: healthy runs on main took 27 and 29
+    # minutes, and another main run and both attempts of a pull request were cancelled
+    # at the old 30-minute cap at 98-99% with no failing test. The cap is 45 so a
+    # healthy run clears it with room, and a real hang still stops well before an hour.
+    timeout-minutes: 45
+    steps: &shard-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # A self-hosted runner's account may have no writable home, and the uv cache,
+      # Dolt's config and the coverage tooling all write under it.
+      - name: Use a job-scoped home on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/dolt-root"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+          echo "DOLT_ROOT_PATH=$RUNNER_TEMP/dolt-root" >> "$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # Kept in sync with `.python-version` by the lint job's version-sync step.
+          python-version: "3.14"
+      # No `services:` block, unlike the Linux job in ci.yml: GitHub service
+      # containers are Linux-only, so a NATS sidecar cannot run here. The suite
+      # tolerates NATS being absent -- a full local run on macOS with no broker
+      # passed 3020 tests -- so the tests that need it skip rather than fail.
+      #
+      # tmux is NOT guaranteed on the macOS runner image, and its absence is not
+      # benign here: two consecutive runs of this job differed only in that, and
+      # produced 3034 passed / 33 skipped / 0 failed versus 3041 passed /
+      # 45 skipped / 3 failed. The three failures were tests that use tmux
+      # without guarding for it ("tmux binary not available on PATH"), and the
+      # twelve extra skips were tests that do guard. So the job silently changed
+      # what it covered from run to run, which makes a red result unreadable.
+      # Installing it makes coverage deterministic, and every other job now does
+      # the same -- MSYS2 for `test-windows`, apt for `test`. The suite enforces the
+      # converse too: it fails a run that skips a tmux test while tmux IS usable,
+      # so this install going missing can no longer pass as a smaller green run.
+      - if: runner.environment == 'github-hosted'
+        run: brew install tmux
+      # A self-hosted runner keeps its tools between jobs, so install tmux only when
+      # the host does not already provide it.
+      - name: Provide tmux on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          command -v tmux >/dev/null || brew install tmux
+          tmux -V
+      # The session-name registry tests run the real `dolt` program against a bare git
+      # remote (docs/designs/session-name-registry-dolt.md). The version is the design's
+      # floor, D-6. In CI a Dolt test fails rather than skips when the binary is missing,
+      # so this step going missing shows as red, never as a smaller green run.
+      - name: Install Dolt
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/dolt.tar.gz" https://github.com/dolthub/dolt/releases/download/v2.3.4/dolt-darwin-arm64.tar.gz
+          tar -xzf "$RUNNER_TEMP/dolt.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/dolt-darwin-arm64/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/dolt-darwin-arm64/bin/dolt" version
+      - run: uv sync --locked --dev
+      # CI_TEST_WRAPPER is a command prefix a self-hosted runner may export, for
+      # example to run the suite in its own network namespace. It is unset on
+      # GitHub-hosted runners, where the expansion is empty.
+      - if: needs.plan.outputs.mode == 'selected'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: select-plan
+      - run: ${CI_TEST_WRAPPER:-} uv run pytest --tb=short -q ${SELECT_PLAN_ARGS:-} -p pytest_session_deadline --session-deadlines=config/ci-session-deadlines.toml -p pytest_ci_shard --ci-shard=${{ matrix.shard }} --ci-shard-durations=config/test-durations-macos-tests.json --durations=15 --junitxml=junit.xml
+        env:
+          SELECT_PLAN_ARGS: ${{ needs.plan.outputs.mode == 'selected' && '-p pytest_select_plan --select-plan=select-plan.json' || '' }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: junit-macos-${{ github.job }}-${{ strategy.job-index }}
+          path: junit.xml
+          if-no-files-found: ignore
+
+  unacquired-shards:
+    needs: test-macos-shard
+    if: always() && needs.test-macos-shard.result != 'success' && needs.test-macos-shard.result != 'skipped'
+    runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-macos', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      shards: ${{ steps.lookup.outputs.shards }}
+    steps:
+      - name: Use a job-scoped home on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/dolt-root"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+          echo "DOLT_ROOT_PATH=$RUNNER_TEMP/dolt-root" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - id: lookup
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/unacquired_shards.py -c test-macos -g "$GITHUB_OUTPUT"
+
+  test-macos-second-round:
+    name: test-macos (shard ${{ matrix.shard }}, second round)
+    needs: [plan, unacquired-shards]
+    if: always() && needs.unacquired-shards.outputs.shards != ''
+    runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-macos', github.run_id, github.run_attempt)] || 'macos-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.unacquired-shards.outputs.shards || '[]') }}
+    timeout-minutes: 45
+    steps: *shard-steps
+
+  test-macos:
+    if: always()
+    needs: [plan, test-macos-shard, unacquired-shards, test-macos-second-round]
+    # Routed with the shards' OS key, so a re-routed run reports on the same
+    # self-hosted runner after its shards instead of waiting for hosted Linux again.
+    runs-on: ${{ github.run_attempt > 1 && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_FALLBACK_RUNS_ON || '{}')[format('{0}-{1}-macos', github.run_id, github.run_attempt)] || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Use a job-scoped home on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/dolt-root"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+          echo "DOLT_ROOT_PATH=$RUNNER_TEMP/dolt-root" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - if: runner.environment == 'github-hosted'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          python-version: "3.14"
+      - name: Install uv on a self-hosted runner
+        if: runner.environment == 'self-hosted'
+        env:
+          UV_INSTALLER_GITHUB_BASE_URL: https://github.com
+          UV_INSTALL_DIR: ${{ runner.temp }}/uv-bin
+          UV_NO_MODIFY_PATH: "1"
+          UV_DISABLE_UPDATE: "1"
+        run: |
+          curl -LsSf --retry 3 https://astral.sh/uv/install.sh -o "$RUNNER_TEMP/uv-installer.sh"
+          sh "$RUNNER_TEMP/uv-installer.sh"
+          "$UV_INSTALL_DIR/uv" --version
+          echo "$UV_INSTALL_DIR" >> "$GITHUB_PATH"
+      - continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: select-plan
+      - name: Judge the plan and the shards
+        run: uv run --no-project python scripts/select_tests.py verdict -p "${{ needs.plan.result }}" -m "${{ needs.plan.outputs.mode }}" -n "${{ needs.plan.outputs.shard_count }}" -s "${{ needs.unacquired-shards.outputs.shards && needs.test-macos-second-round.result || needs.test-macos-shard.result }}" -o macos -j select-plan.json -S "$GITHUB_STEP_SUMMARY"
+      - if: failure() && github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: junit-macos-*
+          path: junit
+      - name: Classify the failures against the merged change
+        if: failure() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last_green=""
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            last_green=$(gh run list --workflow "${{ github.workflow }}" --branch main --status success --limit 1 --json headSha --jq '.[0].headSha' || true)
+          fi
+          uv run --no-project python scripts/select_tests.py miss-report -x junit -e "${{ github.event_name }}" ${last_green:+-g "$last_green"} -m "$GITHUB_STEP_SUMMARY"

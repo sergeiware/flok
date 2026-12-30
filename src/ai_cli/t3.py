@@ -1,0 +1,235 @@
+"""T3 thread launch and read-only session discovery through its CLI."""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import tomllib
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import portalocker
+
+from . import config, session_model
+from .atomic_file import replace_file
+
+WAIT_MESSAGE = "Wait for the user to provide instructions."
+
+
+class T3Error(ValueError):
+    pass
+
+
+class _UnknownProject(T3Error):
+    pass
+
+
+def _call(arguments: list[str], *, starting: str = "", message: str | None = None):
+    executable = shutil.which("t3")
+    if executable is None:
+        raise T3Error("T3 command not found on PATH; use --terminal to launch in the terminal")
+    unclear = (
+        f"T3 start outcome is unclear. Look for title {starting!r} in T3 Code before retrying; "
+        "no second start was attempted. Use --terminal for a terminal launch."
+    )
+    try:
+        result = subprocess.run(
+            [executable, *arguments, *(["--json"] if arguments[0] == "thread" else [])],
+            input=message,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
+        raise T3Error(unclear if starting else "T3 cannot be read; check its server or use --terminal") from exc
+    if result.returncode:
+        output = (result.stderr.strip() or result.stdout.strip()).splitlines()
+        reason = output[0][:240] if output else "no output"
+        if arguments[:2] == ["thread", "list"] and reason.startswith("No T3 Code project matches '"):
+            raise _UnknownProject(reason)
+        raise T3Error(
+            f"T3 refused the command (exit {result.returncode}): {reason}. "
+            + (f"Look for title {starting!r} before retrying. " if starting else "")
+            + "Use --terminal to launch in the terminal."
+        )
+    if arguments[0] != "thread":
+        return None
+    try:
+        return json.loads(result.stdout)
+    except (ValueError, TypeError) as exc:
+        raise T3Error(unclear if starting else "T3 returned unreadable thread data; use --terminal") from exc
+
+
+def threads(project: Path, *, add_if_missing: bool = False) -> list[dict]:
+    try:
+        result = _call(["thread", "list", "--project", str(project)])
+    except _UnknownProject:
+        if add_if_missing:
+            _call(["project", "add", str(project)])
+        return []
+    if not isinstance(result, list) or any(
+        not isinstance(row, dict)
+        or not isinstance(row.get("threadId"), str)
+        or not row["threadId"]
+        or not isinstance(row.get("title"), str)
+        for row in result
+    ):
+        raise T3Error("T3 returned unreadable thread data; use --terminal")
+    return [row for row in result if not row.get("archivedAt") and not row.get("settledAt")]
+
+
+def _projects_path() -> Path:
+    return config.get_xdg_state_home() / "t3-projects.json"
+
+
+def _remembered_projects() -> set[Path]:
+    try:
+        rows = json.loads(_projects_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    if not isinstance(rows, list) or any(not isinstance(row, str) for row in rows):
+        raise ValueError("invalid project paths")
+    return {Path(row) for row in rows}
+
+
+def remember(project: Path) -> None:
+    path = _projects_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with portalocker.Lock(str(path.with_suffix(".lock")), mode="a", timeout=10):
+            projects = _remembered_projects()
+            if project.resolve() in projects:
+                return
+            projects.add(project.resolve())
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+                json.dump(sorted(str(root) for root in projects), handle)
+            replace_file(handle.name, path)
+    except (OSError, ValueError, portalocker.LockException) as exc:
+        raise T3Error(
+            "T3 thread exists but its project could not be remembered; retry this launch or use --terminal"
+        ) from exc
+
+
+def discover(cfg: dict) -> tuple[list[dict], list[str]]:
+    configured = any(
+        isinstance(cfg.get(section), dict) and cfg[section].get("frontend") == "t3" for section in ("codex", "claude")
+    )
+    if not configured and shutil.which("t3") is None:
+        return [], []
+    config._registry_entries(cfg)
+    projects = []
+    found, notes = [], []
+    try:
+        projects.extend(_remembered_projects())
+    except (OSError, ValueError):
+        notes.append("T3 remembered projects cannot be read; retry launches in the missing projects to record them.")
+    projects.extend(config._project_root(Path(root)) for root in cfg.get("project_registry", {}))
+    projects.append(config._project_root(Path.cwd()))
+    projects = {os.path.normcase(str(project)): project for project in projects}
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        pending = {project: workers.submit(threads, project) for project in sorted(projects.values())}
+        for project, future in pending.items():
+            try:
+                found.extend({**row, "project": str(project)} for row in future.result())
+            except T3Error as exc:
+                notes.append(f"T3 cannot be read for {project.name}: {exc}")
+    return found, notes
+
+
+def launch_arguments(engine: str, name: str, arguments: list[str]) -> tuple[str, list[str]]:
+    policy = session_model.load_policy()
+    firstmate = session_model.is_firstmate_session(name, chief_session_name=session_model.read_firstmate_session_name())
+    defaults = (
+        session_model.codex_launch_flags(policy, is_firstmate=firstmate, existing_args=arguments)
+        if engine == "cx"
+        else session_model.claude_launch_flags(policy, is_firstmate=firstmate, existing_args=arguments)
+    )
+    if engine == "c":
+        defaults += session_model.claude_append_system_prompt_flags(arguments)
+    model, effort, message = "", "", []
+    args = iter([*defaults, *arguments])
+    for arg in args:
+        key, equal, inline = arg.partition("=")
+        if key in ("--model", "-m", "--effort", "-c", "--config"):
+            value = inline if equal else next(args, "")
+            if not value:
+                raise T3Error(f"T3 needs a value for {key}; use --terminal")
+            if key in ("--model", "-m"):
+                model = value
+            elif key == "--effort" and engine == "c":
+                effort = value
+            elif engine == "cx" and value.partition("=")[0].strip() == "model_reasoning_effort":
+                effort = value.partition("=")[2].strip().strip("\"'")
+            else:
+                raise T3Error(f"T3 cannot carry argument {key}; use --terminal")
+        elif arg == "--":
+            message.extend(args)
+            break
+        elif arg.startswith("-"):
+            raise T3Error(f"T3 cannot carry argument {key}; use --terminal")
+        else:
+            message.append(arg)
+    if not model:
+        raise T3Error("T3 needs a resolved model: pass --model MODEL after the session name, or use --terminal")
+    flags = ["--provider", "codex" if engine == "cx" else "claude-code", "--model", model]
+    if effort:
+        flags += ["--option", f"{'reasoningEffort' if engine == 'cx' else 'effort'}={effort}"]
+    return " ".join(message) or WAIT_MESSAGE, flags
+
+
+def start(project: Path, title: str, message: str, flags: list[str], *, worktree: bool) -> dict:
+    stdin_message = message if message.startswith("-") else None
+    args = ["thread", "start", str(project), "-" if stdin_message is not None else message, "--title", title, *flags]
+    if worktree:
+        args += ["--worktree", "HEAD", "--branch", title]
+    result = _call(args, starting=title, message=stdin_message)
+    if not isinstance(result, dict) or not isinstance(result.get("threadId"), str) or not result["threadId"]:
+        raise T3Error(
+            f"T3 start outcome is unclear. Look for title {title!r} in T3 Code before retrying; "
+            "no second start was attempted. Use --terminal for a terminal launch."
+        )
+    return {**result, "title": title}
+
+
+def public_host(cfg: dict | None = None) -> str:
+    if isinstance(cfg, dict):
+        t3_cfg = cfg.get("t3")
+        if isinstance(t3_cfg, dict) and isinstance(t3_cfg.get("public_host"), str) and t3_cfg["public_host"].strip():
+            return t3_cfg["public_host"].strip()
+    env_host = os.environ.get("T3_PUBLIC_HOST", "").strip()
+    if env_host:
+        return env_host
+    routes_env = os.environ.get("AI_HARNESS_ROOT", "").strip()
+    routes_candidates = []
+    if isinstance(cfg, dict) and isinstance(cfg.get("t3"), dict) and isinstance(cfg["t3"].get("routes_file"), str):
+        routes_candidates.append(Path(cfg["t3"]["routes_file"]).expanduser())
+    if routes_env:
+        routes_candidates.append(Path(routes_env) / "config/apps-gateway/routes.toml")
+    for routes in routes_candidates:
+        if not routes.is_file():
+            continue
+        try:
+            doc = tomllib.loads(routes.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        door = doc.get("t3_door")
+        if isinstance(door, dict) and isinstance(door.get("host"), str) and door["host"].strip():
+            return door["host"].strip()
+    return ""
+
+
+def session_link(title: str, cfg: dict | None = None) -> str:
+    host = public_host(cfg)
+    if not host or not title:
+        return ""
+    return f"https://{host}/s/{urllib.parse.quote(title, safe='')}"
+
+
+def describe(thread: dict, cfg: dict | None = None) -> str:
+    link = session_link(str(thread.get("title") or ""), cfg)
+    if link:
+        return f"{thread['title']} [T3] thread {thread['threadId']}; open {link}"
+    return f"{thread['title']} [T3] thread {thread['threadId']}; open T3 Code and select this title."

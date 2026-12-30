@@ -1,0 +1,311 @@
+---
+# Pre-commit framework config (adopted 2026-04-23).
+# Runs on every `git commit` (pre-commit and commit-msg stages) and `git push`
+# (pre-push stage).
+#
+# Install: `pre-commit install --install-hooks --hook-type pre-commit --hook-type commit-msg --hook-type pre-push`
+# (Auto-run by copier `_tasks` on copy + update.)
+#
+# Update hook pins: `pre-commit autoupdate` (quarterly).
+#
+# Skip a specific hook for one commit: `SKIP=hook-id git commit`
+# (the test gate's own SKIP_TESTS=1 bypass is FORBIDDEN by fleet rules outside
+# repo bootstrap — see hooks/test-gate.sh's header comment for that caveat;
+# it is not a general pre-commit-framework env var.
+
+default_stages: [pre-commit]
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+        exclude: \.jinja$
+      - id: check-json
+      - id: check-merge-conflict
+      - id: end-of-file-fixer
+        exclude: ^docs/asks/
+      - id: trailing-whitespace
+        exclude: ^docs/asks/
+      - id: check-added-large-files
+        args: [--maxkb=500]
+        exclude: (^|/)uv\.lock$
+      - id: detect-private-key
+        exclude: ^(tests?/fixtures/|docs/examples?/)
+      - id: mixed-line-ending
+        args: [--fix=lf]
+
+  - repo: https://github.com/DavidAnson/markdownlint-cli2
+    rev: v0.23.0
+    hooks:
+      - id: markdownlint-cli2
+        args: [--fix]
+        exclude: ^(\.githooks/|node_modules/|docs/research/)
+
+
+  # ── Python: ruff (check, report-only + format) ───────────────────────────
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      # Exclude .githooks/ — those .py files are vendored from project-template and
+      # are re-linted at each repo's own line-length (88/100/120/150 vary across the
+      # fleet), so a template that ships them at any single width churns on every
+      # copier update. Vendored/template-managed files should not be linted by the
+      # consuming repo; edit them upstream in project-template.
+      #
+      # Deliberately NO --fix. Lint autofix is a rule-set-scoped mass rewrite, and
+      # this hook only ever sees the handful of files a commit happens to touch. So
+      # with --fix, widening `[tool.ruff.lint] select` does not surface the newly
+      # selected family as a reviewable list of findings — it silently rewrites
+      # those files one commit at a time, inside unrelated changes, attributed to
+      # whoever was working on something else. --fix does not prevent the mass
+      # autofix, it only removes the review. Apply a phase's fixes on purpose
+      # instead: `uv run ruff check --fix src/ tests/` as its own commit. The hook
+      # still FAILS on a violation, so nothing unlinted can land.
+      - id: ruff-check
+        exclude: ^(\.githooks/|scripts/(check_ruff_version_sync|classify_export_manifest|comment_ratchet|export_conversations|frontend_standard_gate|pr_task_link|select_tests|session-broker)\.py$)
+      # ruff-format keeps its rewrite: formatting is not rule-set-scoped, so
+      # widening `select` cannot change what it does. Its diff is also whitespace
+      # only, which is why the same argument does not apply here.
+      - id: ruff-format
+        exclude: ^(\.githooks/|scripts/(check_ruff_version_sync|classify_export_manifest|comment_ratchet|export_conversations|frontend_standard_gate|pr_task_link|select_tests|session-broker)\.py$)
+
+
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.11.0.1
+    hooks:
+      - id: shellcheck
+        args: [--severity=warning]
+
+  # ── Local: worktree safety + hook-reference + test gates ─────────────────
+  # test-gate and validate-claude-settings are Tier-B shared hooks:
+  # the body lives once in ai-harness/hooks/, ai-harness's install.sh publishes
+  # a real executable wrapper to ~/.claude/bin/ (added to PATH), and every
+  # consumer repo's config just names the entrypoint — zero per-repo vendored
+  # body, zero copier-propagation cost when the body changes. Unlike
+  # ai-harness's OWN config (which points at its local .claude/bin/<name>
+  # copy, since it houses the canonical body), a consumer repo has no local
+  # copy to point at — PATH resolution via `language: system` IS the
+  # distribution mechanism here, not a shortcut around it. A workstation that
+  # never ran ai-harness's install.sh fails loudly (`Executable <name> not
+  # found`), never silently passes — see ai-harness's
+  # the shared hook model.
+  - repo: local
+    hooks:
+      - id: corrupt-index-guard
+        name: corrupt index guard (worktree safety)
+        entry: .githooks/corrupt-index-guard.sh
+        language: script
+        stages: [pre-push]
+      # Reject publishing a canonical `wt-*` worktree branch to a same-named
+      # remote ref (e.g. `git push --set-upstream origin wt-X`). Worktree
+      # branches ship via `git push origin HEAD:main` only.
+      - id: wt-branch-push-guard
+        name: wt-branch-push-guard (no publishing worktree branches)
+        entry: .githooks/wt-branch-push-guard.sh
+        language: script
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
+      # Every feat: / feat(scope): commit must stage a changelog fragment,
+      # changelog.d/<name>.<type>.md, or a CHANGELOG.md change (CONTRIBUTING.md,
+      # Changelog Fragments). The commit-msg stage hands the hook the message file.
+      # Bypass: SKIP_CHANGELOG=1 git commit
+      - id: changelog-for-feat
+        name: changelog entry required for feat commits
+        entry: .githooks/commit-msg
+        language: script
+        stages: [commit-msg]
+      - id: changelog-fold
+        name: changelog fragments fold cleanly
+        entry: python3 scripts/fold_changelog.py -n
+        language: system
+        pass_filenames: false
+        files: ^changelog\.d/
+      # Fail if any .claude/settings.json hook command points at a script that
+      # no longer exists (e.g. a copier _exclude removed it but the
+      # _skip_if_exists settings.json still references it). Cheap; runs every
+      # commit so it also catches script deletions that don't touch settings.json.
+      - id: validate-claude-settings
+        name: validate .claude/settings.json hook script refs exist
+        entry: validate-claude-settings
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: comment-ratchet
+        name: comment ratchet (no new code comments; comment-baseline.json only shrinks)
+        entry: python3 scripts/comment_ratchet.py
+        language: system
+
+      # ruff-unification sweep: the ruff-pre-commit rev
+      # above and pyproject.toml's ruff pin are two independent pins
+      # provisioning two separate binaries. Nothing else keeps them equal, so
+      # they drift silently. Fails loudly at commit time instead of being
+      # discovered months later as a green-gate/red-terminal mismatch.
+      - id: ruff-version-sync
+        name: ruff version sync (pre-commit rev == pyproject.toml pin)
+        entry: python3 scripts/check_ruff_version_sync.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      # python-version unification: this project
+      # supports exactly ONE Python version, and it used to be declared in six
+      # independent places that disagreed -- local venv on 3.14, CI on
+      # 3.11/3.12/3.13. That is not untidiness: `pathlib` allows a WindowsPath
+      # on POSIX on 3.14 and refuses it at or below 3.13, so a defect passed
+      # every local run and went red on four CI jobs, unobservable locally at
+      # any effort. `.python-version` is now canonical and this gate fails the
+      # commit if `requires-python`, the pyright target, the classifiers, any
+      # workflow's pinned version or the interpreter running the check
+      # disagrees with it.
+      #
+      # `uv run --no-sync`, not bare `python3`: the check's whole point includes
+      # the interpreter, and a `language: system` hook otherwise runs under
+      # whatever python3 is first on the committing shell's PATH -- measuring
+      # the wrong environment, which is the exact conflation being guarded
+      # against. `in_project_env.py` runs it under `uv run --no-sync` so a commit
+      # never provisions or creates a venv; a missing one fails loudly instead.
+      - id: python-version-sync
+        name: python version sync (.python-version == CI == requires-python == interpreter)
+        entry: python3 scripts/in_project_env.py python scripts/check_python_version_sync.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      # docs-index-check REMOVED. The generated docs/README.md index had
+      # no reader -- nothing in the fleet consumed it -- yet the gate blocked every
+      # docs commit until it was regenerated. It also could not be regenerated
+      # correctly from a linked worktree, so the only in-worktree remedy
+      # was its own forbidden SKIP=docs-index-check bypass. Removed deliberately,
+      # gate-first: docs/README.md content is untouched by this change.
+      # pyright: CI's lint job runs FOUR checks and the
+      # local gate ran two of them, so a type error passed every local gate and
+      # landed on main. That is not hypothetical -- it was caught here by running
+      # pyright by hand on a branch whose author's gate had reported clean:
+      # `main.py:3156` passed `Path | None` where `Path` was required.
+      #
+      # pre-push, not pre-commit: 5.3s warm on this repo, which is too slow to pay on
+      # every commit and fast enough to pay before code leaves the machine. That also
+      # matches the actual failure mode -- the defect is type errors reaching `main`,
+      # not type errors existing briefly in a local commit.
+      #
+      # `uv run --no-sync` for the reason python-version-sync uses it: a
+      # `language: system` hook otherwise resolves whatever pyright is first on the
+      # committing shell's PATH, which is a different binary and possibly a different
+      # version than the one CI runs, and `--no-sync` keeps a push from silently
+      # provisioning a venv.
+      - id: pyright
+        name: pyright (type check src/ -- parity with CI's lint job)
+        entry: python3 scripts/in_project_env.py pyright src/
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
+      # live-file-deletion-guard: reject a commit that
+      # deletes a tracked file which still exists on the upstream default branch.
+      # Files have gone missing from worktrees repeatedly, silently -- `git status`
+      # reports the path as deleted and every exit code reads fine -- and the loss
+      # only surfaces later as someone else's work missing from `main`.
+      #
+      # The cause is deliberately NOT guarded, because it cannot be: `rm` + `git
+      # add -A` and `git rm` produce identical index states, so an accidental
+      # deletion and an intentional one are structurally indistinguishable. The
+      # OUTCOME is guardable, and guarding it holds however many ways a file can go
+      # missing. A missing file is also harmless and recoverable from HEAD; only the
+      # commit is not.
+      #
+      # pre-commit itself is NOT patched or worked around by this. Its
+      # `staged_files_only` saving unstaged changes and restoring them after hooks
+      # run is correct designed behaviour, and a deletion someone made on purpose is
+      # a legitimate unstaged change that has to survive. This guard sits at the
+      # commit boundary instead, where the irreversible step happens.
+      #
+      # pre-commit stage, not pre-push: the commit is the point of no return for the
+      # content, and a rejected push leaves the bad commit sitting on the branch.
+      #
+      # Bypass, in preference order:
+      #   ALLOW_DELETIONS=path/a,path/b git commit   # acknowledge exact paths
+      #   ALLOW_DELETIONS=1 git commit               # acknowledge all of them
+      #   SKIP=live-file-deletion-guard git commit   # skip the hook entirely
+      # The per-path form is first because the blanket forms wave through an
+      # accidental deletion riding along with an intentional one, which is precisely
+      # the case worth catching.
+      #
+      # `python3`, not `uv run`: the checker is standard-library-and-git only so it
+      # stays copyable into any repo (and so a commit never silently provisions a
+      # venv). It does not import this package.
+      - id: live-file-deletion-guard
+        name: live-file deletion guard (no deleting files still on origin/main)
+        entry: python3 scripts/check_live_file_deletions.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: commit-identities
+        name: commit identities (author, committer and co-author emails are allowlisted)
+        entry: python3 scripts/in_project_env.py python scripts/check_commit_identities.py
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
+      # doc-alignment: the other check CI's lint job ran and the local
+      # gate did not. 0.26s measured, so unlike pyright it is cheap enough to run on
+      # every commit rather than only before a push.
+      - id: doc-alignment
+        name: doc alignment (shared CLAUDE.md/GEMINI.md sections match)
+        entry: python3 scripts/lint_doc_alignment.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      # The CLI reference and the README command index are generated from the command
+      # declarations. A changed help string, command or option leaves them stale; the
+      # check writes nothing and prints the diff and the command that regenerates them.
+      # It imports the command tree (about a second), so it runs only when a file it
+      # reads changes. `uv run --no-sync` for the reason python-version-sync gives.
+      - id: generate-docs
+        name: generated CLI reference and README index are current
+        entry: python3 scripts/in_project_env.py python scripts/generate_docs.py --check
+        language: system
+        pass_filenames: false
+        files: ^(src/|README\.md$|docs/|scripts/generate_docs\.py$)
+      - id: test-gate
+        name: test gate (mise-aware, tech-stack auto-detect)
+        entry: test-gate
+        language: system
+        stages: [manual]
+        pass_filenames: false
+        always_run: true
+      - id: selected-tests
+        name: selected tests (plan the pushed commit, run its selection within the local budget)
+        entry: python3 scripts/in_project_env.py python scripts/select_tests.py run -b origin/main
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
+      - id: pr-task-link
+        name: new wt/* branch names one real open Beads task
+        entry: scripts/pr_task_link_push.sh
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        always_run: true
+
+      - id: bd-precommit-validate
+        name: bd dual-ID invariant (a staged .beads/issues.jsonl mirror, if tracked)
+        entry: bd-precommit-validate
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: bd-blocked-comment
+        name: every blocked Beads issue carries its transition comment
+        entry: bash -c 'if [ ! -d .beads ]; then exit 0; fi; bd-blocked-check --current-repo --stage; rc=$?; if [ "$rc" -eq 2 ]; then echo "bd-blocked-comment (.beads store exists but could not be read, exit 2)" >&2; fi; exit "$rc"'
+        language: system
+        stages: [pre-commit]
+        pass_filenames: false
+        always_run: true
+
+      - id: public-repo-name-check
+        name: no employer infrastructure names in a public repo
+        entry: public-repo-name-check
+        language: system
+        stages: [pre-commit]
+        types: [text]
+        exclude: ^docs/asks/

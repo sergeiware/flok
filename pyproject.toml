@@ -1,0 +1,257 @@
+[project]
+name = "flok-cli"
+version = "0.9.1"
+description = "Unified AI session manager and automation toolkit for Claude Code, Codex, Antigravity (agy), and pi"
+readme = "README.md"
+license = "MIT AND Apache-2.0"
+license-files = ["LICENSE", "LICENSE-Apache-2.0", "NOTICE.upstream"]
+# ONE supported interpreter, upper bound included on purpose. The project is
+# built, linted, type-checked and tested on exactly one Python version, so
+# declaring an open `>=` range would claim support for interpreters nothing ever
+# runs. The canonical declaration of that version is `.python-version`;
+# `scripts/check_python_version_sync.py` fails if this bound, the workflow
+# matrices, the pyright target, the classifiers and the running interpreter do
+# not all agree with it.
+# The floor for CONSUMERS of the published package, which is a different question from
+# the one interpreter this repo develops and tests on (`.python-version`, 3.14).
+# Before widening the consumer floor, all shipped modules compiled under 3.11,
+# 3.12 and 3.13. The package imported and `ai --help` ran on 3.13.
+# The config and quota tests passed on the older interpreters as well,
+# with 210 passing on 3.12 and 51 passing on 3.11.
+#
+# No upper bound, deliberately: one makes an already-published release uninstallable the
+# day the next Python ships, for everyone, until a human cuts a new release -- and a
+# resolver cannot route around metadata baked into the published artifact.
+requires-python = ">=3.11"
+authors = [
+    { name = "AI CLI Utils Contributors" },
+]
+keywords = ["ai", "cli", "claude", "codex", "antigravity", "agy", "pi", "tmux", "mosh", "git-worktree", "developer-tools"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: System :: Systems Administration",
+    "Topic :: Utilities",
+    "Typing :: Typed",
+]
+dependencies = [
+    "click>=8.1",
+    "nats-py>=2.9.0",
+    "circus>=0.18.0",
+    "libtmux>=0.30.0",
+    "watchdog>=4.0.0",
+    "pyyaml>=6.0",
+    "jinja2>=3.1",
+    "pillow>=12.3.0",
+    "portalocker>=2.0",
+    "psutil>=5.9",
+    "pydantic>=2.13.3",
+    # Windows has no system IANA timezone database; zoneinfo.ZoneInfo() raises
+    # ZoneInfoNotFoundError without it, breaking offset-aware datetime parsing
+    # in quota reset-time handling.
+    "tzdata>=2025.2; sys_platform == 'win32'",
+    "windows-toasts>=1.4.0; sys_platform == 'win32'",
+    "structlog>=25.4",
+    "rich>=15.0",
+]
+
+[tool.uv]
+# Tornado is supplied transitively by circus; retain a patched floor for that dependency.
+constraint-dependencies = ["tornado>=6.5.7"]
+
+[project.urls]
+Homepage = "https://github.com/sergeiware/flok"
+Repository = "https://github.com/sergeiware/flok"
+Changelog = "https://github.com/sergeiware/flok/blob/main/CHANGELOG.md"
+Issues = "https://github.com/sergeiware/flok/issues"
+
+[project.scripts]
+flok = "ai_cli._entry:main"
+ai = "ai_cli._entry:main"
+
+[tool.ai-cli]
+task_prefix = "AI-CLI"
+project_type = "tool"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ai_cli"]
+artifacts = ["src/ai_cli/data/**"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"config/copier-update.toml" = "ai_cli/data/copier-update.toml"
+
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "src/ai_cli",
+    "config/copier-update.toml",
+    "pyproject.toml",
+    "README.md",
+    "LICENSE",
+    "LICENSE-Apache-2.0",
+    "NOTICE.upstream",
+    "CHANGELOG.md",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-cov>=5",
+    "pytest-xdist>=3",
+    "pytest-timeout>=2.4.0",
+    "ruff==0.17.7",
+    "pre-commit>=4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-cov>=5",
+    "pytest-xdist>=3",
+    "ruff==0.17.7",
+    "pre-commit>=4",
+    "pytest-timeout>=2.4.0",
+    "pyright>=1.1.408",
+    "freezegun>=1.5",
+    "pytest-randomly>=4.1.0",
+    # Test-only: the LLM memory-merge tests mock google.genai.Client, and
+    # patch() needs the real module importable. Runtime keeps it optional —
+    # sync.py imports it lazily and degrades to a .conflict file without it.
+    "google-genai>=1.0",
+    # Test-only VT100 screen model: the line-discipline tests assert on the screen a
+    # terminal renders from CR, LF and erase, not on raw bytes. Adopted elsewhere as a
+    # runtime dependency by prompt-toolkit's ptterm and by termtosvg.
+    "pyte>=0.8.2",
+    "copier>=9.19",
+]
+
+[tool.pytest.ini_options]
+# Discard a passing test's tmp_path directory immediately, keeping only
+# a failing one's -- the only case the directory is evidence. Complements (never
+# substitutes for) conftest.py's `_make_tmp_path_deletable`: this policy controls
+# WHETHER a delete is attempted, the fixture is what makes it succeed against
+# git's read-only loose objects.
+tmp_path_retention_policy = "failed"
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+addopts = "-n auto -p pytest_memory_guard -p pytest_terminal_group"
+# A default bound for every test, so one stuck test fails with every thread's stack instead of
+# holding a whole run for hours (a bare-pty test once held one for 3h19m). The slowest real test
+# measured 49 s at about 2.5 load per core (the migrate store-hang case, which waits out a hang on
+# purpose); 300 s leaves room for a much heavier host. A test that needs longer raises it with
+# `@pytest.mark.timeout(N)`. The thread method, because the signal one does not exist on Windows.
+timeout = 300
+timeout_method = "thread"
+# Every thread's stack once a test has run 10 minutes, without failing it. Several tests raise
+# their own bound past 300 s (900 s for real-Dolt cases, 1800 s for one), and a CI job's
+# 40-minute cap can cancel a run before that bound fires. One Windows shard stalled for 20
+# minutes and was cancelled that way with no stack at all. This dump still lands in the log.
+faulthandler_timeout = 600
+markers = [
+    "registry_backends(*names): collect a registry_backend-parametrized test only for these backends",
+    "real_tmux: test owns an isolated tmux socket and explicitly opts in to tmux subprocess calls",
+    "real_circusd: test owns an isolated circusd daemon and stops it by pidfile at teardown",
+    "real_pty: test uses a real pseudo-terminal outside tmux",
+    "real_nats: test drives NATSClient.connect itself (opts out of the conftest connection block)",
+    "auto_bus_backend: test resolves [messaging] backend = \"auto\" by platform (opts out of the conftest NATS pin)",
+    "real_reaper_spawn: test drives _start_stale_session_reaper_for_launch itself (opts out of the conftest no-op; must mock subprocess.Popen itself)",
+    "shipped_output_datetime: test renders the shipped datetime element (opts out of the conftest switch that leaves it off; must freeze the clock itself)",
+]
+
+[tool.pyright]
+pythonVersion = "3.14"
+pythonPlatform = "Linux"
+typeCheckingMode = "basic"
+venvPath = "."
+venv = ".venv"
+include = ["src", "tests"]
+extraPaths = ["src", "scripts"]
+
+[tool.ruff]
+# PINNED, never inferred. Ruff infers `target-version` from
+# `requires-python` when this key is absent, which quietly couples the SYNTAX
+# ruff writes to the RUNTIME the project is tested on -- two separate questions.
+# Measured when `requires-python` moved to 3.14: the inferred py314 target made
+# `ruff format` rewrite `except (A, B):` into PEP 758's `except A, B:` across 29
+# files, and `ruff check` raise 19 UP037 findings. That rewrite is valid ONLY on
+# 3.14, so accepting it would have made the source unparseable by every earlier
+# interpreter -- a one-way source-syntax migration arriving as a side effect of a
+# CI configuration change, and one that would make ever re-widening the
+# supported range a 29-file revert rather than a one-line edit.
+#
+# So this is the source-compatibility floor, deliberately decoupled from
+# `requires-python`, and `scripts/check_python_version_sync.py` requires it to
+# stay explicitly pinned. Raising it is a real decision about what syntax this
+# codebase is written in; make it on purpose, in its own change, not by editing
+# `requires-python`.
+target-version = "py311"
+# Keep the Ruff baseline in this checkout so CI and external contributors can lint
+# without a second repository. The select list below
+# already carries every rule that baseline (E4/E7/E9/F/I) would add, plus more.
+line-length = 120
+
+[tool.ruff.lint]
+# Declared explicitly rather than inherited (BUG-006). These four prefixes were
+# ruff's default select through 0.15.x, and are the rule set this repo has
+# actually been linted against — the `ignore` entries below are all E7 codes,
+# which only makes sense against this select. Ruff 0.16.0 redefined its default
+# from these 59 rules to 413, silently importing 1075 findings from rule
+# families (SIM, BLE, PLW, UP, S, I, …) the repo never opted into. Adopting any
+# of those rules requires a separate review.
+# A patch-level tool upgrade should leave the selected rules unchanged.
+select = [
+    # --- baseline (pre-0.16 default; keep) ---
+    "E4",  # pycodestyle: imports
+    "E7",  # pycodestyle: statement-level
+    "E9",  # pycodestyle: runtime/IO errors
+    "F",  # Pyflakes
+    # --- phase 1: mechanical hygiene, autofixable ---
+    "I",  # isort
+    "UP",  # pyupgrade
+    # --- phase 2: defect detection, cheap ---
+    "B",  # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "PIE",  # flake8-pie
+    "RET",  # flake8-return
+    "PLE",  # Pylint errors (0 findings today; regression insurance)
+    # --- phase 3: Ruff-specific hygiene ---
+    "RUF",  # incl. RUF100 unused-noqa
+    # --- phase 4: correctness-adjacent, small ---
+    "PTH",  # flake8-use-pathlib (cross-platform paths)
+    "DTZ",  # flake8-datetimez (naive datetimes)
+    "LOG",  # flake8-logging
+    # --- phase 5a: one named rule, not its family ---
+    "PLW1510",  # subprocess.run without explicit check= (real silent-failure class)
+    # --- phase 5b: named rules only, NOT their families ---
+    "SIM",  # flake8-simplify (SIM117 excluded below)
+    "PT",  # flake8-pytest-style
+    "S110",
+]
+ignore = [
+    "E701",  # multiple-statements-on-one-line (colon) — established compact style in main.py
+    "E702",  # multiple-statements-on-one-line (semicolon) — established compact style in main.py
+    "E741",  # ambiguous-variable-name — single-letter vars acceptable in comprehensions
+    "RUF001",  # ambiguous-unicode-string — box-drawing/symbols in CLI output are intentional
+    "RUF002",  # ambiguous-unicode-docstring — same
+    "RUF003",  # ambiguous-unicode-comment — same
+    "SIM117",  # multiple-with-statements — 375 findings, all stacked patch() in tests
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+    "RUF059",  # unused unpacked variables in test setup
+    "SIM105",  # contextlib.suppress rewrite adds no value in tests
+    "PT018",  # composite assertions are readable here
+    "PT011",  # broad pytest.raises accepted
+]
+"src/*/__init__.py" = ["F401"]  # re-exports

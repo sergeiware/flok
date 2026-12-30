@@ -1,0 +1,1333 @@
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import psutil
+import pytest
+from conftest import _make_list_panes_output
+from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
+from process_ownership import OWNED_PROCESS_LIFETIME, reap, spawn_owned_sleeper
+from process_wait import scaled
+
+import ai_cli.session as _session_module
+from ai_cli import process_probe
+from ai_cli.main import (
+    build_session_name,
+    cleanup_stale_sessions,
+    create_worktree,
+    detect_repo_root,
+    find_next_index,
+    find_recent_session,
+    resolve_session,
+)
+from ai_cli.session import _prefix_from_session_name, get_project_prefix, is_current_project_resolved
+
+pytestmark = pytest.mark.usefixtures("refuse_the_hosts_naming_registry")
+
+# --- build_session_name tests ---
+# Session name format: {c|g|p|cx}[-r]-{project}-{index}
+# ai_name format: {project}-{index}
+
+
+def test_given_no_live_sessions_when_building_session_names_then_each_request_maps_as_tabled():
+    """Session name format: {c|g|p|cx}[-r]-{project}-{index}; ai_name: {project}-{index}.
+    A short, old full or new full prefix is stripped from the requested name, double
+    hyphens are cleaned up, a trailing index is preserved, and the remote tag is only in
+    the session id."""
+    rows = [
+        (("c", "session", ""), {}, ("c-session-1", "session-1")),
+        (("p", "myproject", "1"), {}, ("p-myproject-1", "myproject-1")),
+        (("cx", "myproject", "1"), {}, ("cx-myproject-1", "myproject-1")),
+        (("g", "session", ""), {}, ("g-session-1", "session-1")),
+        (("c", "session", "session-planning"), {}, ("c-session-planning-1", "session-planning-1")),
+        (("c", "session", "claude-session-planning"), {}, ("c-session-planning-1", "session-planning-1")),
+        (("c", "session", "c-session-1"), {}, ("c-session-1", "session-1")),
+        (("c", "session", "planning"), {}, ("c-session-planning-1", "session-planning-1")),
+        (("c", "session", "research--test"), {}, ("c-session-research-test-1", "session-research-test-1")),
+        (("c", "session", "3"), {}, ("c-session-3", "session-3")),
+        (("c", "session", "feature-1"), {}, ("c-session-feature-1", "session-feature-1")),
+        (("c", "session", "1"), {"is_remote": True}, ("c-r-session-1", "session-1")),
+        (("c", "session", "1"), {"is_remote": False}, ("c-session-1", "session-1")),
+        (("c", "session", ""), {"is_remote": True}, ("c-r-session-1", "session-1")),
+    ]
+    wrong = []
+    with patch("subprocess.run", return_value=MagicMock(returncode=1, stdout="")):
+        for args, kwargs, expected in rows:
+            got = build_session_name(*args, **kwargs)
+            if got != expected:
+                wrong.append((args, kwargs, got))
+    assert wrong == []
+
+
+@pytest.mark.parametrize("name", ["c-app-1", "c-r-app-1", "app-1"])
+def test_given_uppercase_prefix_when_canonical_full_name_is_reused_then_it_round_trips(name):
+    with patch("ai_cli.session._matching_tmux_sessions", return_value=[]):
+        session_id, ai_name = build_session_name("c", "APP", name)
+
+    assert session_id == "c-app-1"
+    assert ai_name == "app-1"
+
+
+def test_given_uppercase_prefix_and_requested_name_when_new_session_is_built_then_outputs_are_lowercase():
+    with patch("ai_cli.session._matching_tmux_sessions", return_value=[]):
+        session_id, ai_name = build_session_name("c", "APP", "Planning")
+
+    assert session_id == "c-app-planning-1"
+    assert ai_name == "app-planning-1"
+
+
+def test_given_custom_name_with_trailing_index_when_tmux_session_exists_then_reuses_same_session():
+    with patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="c-session-feature-1\n")):
+        session_id, ai_name = build_session_name("c", "session", "feature-1")
+
+    assert session_id == "c-session-feature-1"
+    assert ai_name == "session-feature-1"
+
+
+def test_given_custom_name_with_trailing_index_when_bare_worktree_exists_then_reuses_same_slot(tmp_path):
+    (tmp_path / ".worktrees" / "session-feature-1").mkdir(parents=True)
+
+    with patch("ai_cli.session.detect_repo_root", return_value=tmp_path):
+        session_id, ai_name = build_session_name("c", "session", "feature-1", use_tmux=False)
+
+    assert session_id == "c-session-feature-1"
+    assert ai_name == "session-feature-1"
+
+
+def test_given_explicit_numeric_slot_when_session_exists_then_reuses_same_session():
+    with patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="c-session-1\n")):
+        session_id, ai_name = build_session_name("c", "session", "1")
+
+    assert session_id == "c-session-1"
+    assert ai_name == "session-1"
+
+
+def test_given_custom_name_without_trailing_index_when_slot_is_taken_then_increments_index():
+    with patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="c-session-feature-1\n")):
+        session_id, ai_name = build_session_name("c", "session", "feature")
+
+    assert session_id == "c-session-feature-2"
+    assert ai_name == "session-feature-2"
+
+
+@pytest.mark.parametrize("engine", ["c", "g"])
+def test_given_legacy_remote_session_when_explicit_index_then_reuses_legacy_slot(engine):
+    """A prefix case or remote-mode change must not fork an occupied slot."""
+    with patch(
+        "subprocess.run",
+        return_value=MagicMock(returncode=0, stdout=f"{engine}-r-app-7\n"),
+    ):
+        session_id, ai_name = build_session_name(
+            engine,
+            "APP",
+            "7",
+            is_remote=False,
+        )
+
+    assert (session_id, ai_name) == (f"{engine}-r-app-7", "app-7")
+
+
+def test_given_legacy_variants_when_explicit_index_then_reports_ambiguity():
+    with patch(
+        "subprocess.run",
+        return_value=MagicMock(returncode=0, stdout="c-app-7\nc-r-APP-7\n"),
+    ):
+        with pytest.raises(RuntimeError, match=r"ambiguous existing sessions.*c-app-7, c-r-APP-7"):
+            build_session_name("c", "APP", "7", is_remote=False)
+
+
+def test_build_session_name_never_produces_double_hyphen():
+    """Final assembled session name must never contain --."""
+    with patch("subprocess.run") as mock_run:
+        mock_res = MagicMock()
+        mock_res.returncode = 1
+        mock_run.return_value = mock_res
+
+        for name in ["", "1", "planning", "-R", "-R-1", "research--test", "session-1"]:
+            session_id, _ = build_session_name("c", "session", name)
+            assert "--" not in session_id, f"Double hyphen in session_id={session_id!r} for name={name!r}"
+
+
+# --- cleanup_stale_sessions tests ---
+
+
+def _cleanup(config, panes_output, now=None):
+    """Run cleanup_stale_sessions with mocked tmux and time."""
+    now = now or int(time.time())
+    kill_calls = []
+
+    def fake_run(cmd, **kwargs):
+        if "list-panes" in cmd:
+            return panes_output
+        if "kill-session" in cmd:
+            kill_calls.append(cmd[cmd.index("-t") + 1])
+        return MagicMock(returncode=0)
+
+    with (
+        patch("subprocess.run", side_effect=fake_run),
+        patch("ai_cli.session.time") as mock_time,
+        patch("ai_cli.session.sys.platform", "linux"),
+        patch("ai_cli.session._sweep_stale_claude_session_state"),
+    ):
+        mock_time.time.return_value = now
+        cleanup_stale_sessions(config)
+    return kill_calls
+
+
+def test_given_unrelated_session_with_a_false_ended_pane_result_when_cleanup_runs_then_it_never_kills_the_session():
+    """Launch-time cleanup must not have authority to end another tmux session.
+
+    The ``probe_for`` seam deliberately reports the pane as ended.  Before this
+    regression fix, that one observation made this arbitrary launch issue
+    ``tmux kill-session -t c-r-app-1``.  It is patched with ``create=True`` so
+    the test also drives that exact old path when the structural fix is reverted.
+    """
+    panes = MagicMock(returncode=0, stdout="c-r-app-1|101\n")
+    probe = MagicMock()
+    probe.has_ended.return_value = True
+
+    with (
+        patch("subprocess.run") as run,
+        patch("ai_cli.session.sys.platform", "linux"),
+        patch("ai_cli.session.probe_for", return_value=probe, create=True),
+        patch("ai_cli.session._sweep_stale_claude_session_state"),
+        patch("ai_cli.session._sweep_stale_iterm2_profiles"),
+    ):
+        run.return_value = panes
+        cleanup_stale_sessions({})
+
+    assert not any("kill-session" in call.args[0] for call in run.call_args_list)
+
+
+def test_given_managed_tmux_listing_when_launch_cleanup_runs_then_it_never_starts_or_runs_the_reaper():
+    panes = MagicMock(returncode=0, stdout="c-myproject-1\n")
+    with (
+        patch("subprocess.run", return_value=panes) as run,
+        patch("ai_cli.session.sys.platform", "linux"),
+        patch("ai_cli.session._sweep_stale_claude_session_state"),
+        patch("ai_cli.session._sweep_stale_iterm2_profiles"),
+        patch("ai_cli.process_manager._cmd_stale_session_reaper_start") as start,
+        patch("ai_cli.stale_session_reaper.run_stale_session_reaper") as run_reaper,
+    ):
+        cleanup_stale_sessions({})
+
+    start.assert_not_called()
+    run_reaper.assert_not_called()
+    assert not any("kill-session" in call.args[0] for call in run.call_args_list)
+
+
+def test_given_any_pane_state_when_launch_cleanup_runs_then_no_session_is_killed():
+    """Launch-time cleanup has no authority to end a tmux session, whatever the pane
+    reports: dead shells, idle or detached claude panes past any timeout, other engines,
+    remote, attached, old-format or unparseable listings. An attached session being
+    killed was the original root bug."""
+    now = int(time.time())
+    timeout = 15 * 60
+    rows = {
+        "dead shell": ({}, _make_list_panes_output(("c-session-1", now - 61, "bash"))),
+        "recent claude": ({}, _make_list_panes_output(("c-session-1", now - 60, "claude"))),
+        "detached past timeout": ({}, _make_list_panes_output(("c-session-2", now - timeout - 1, "claude"))),
+        "within timeout": ({}, _make_list_panes_output(("c-session-2", now - timeout + 60, "claude"))),
+        "non-ai session": ({}, _make_list_panes_output(("my-server", now - 9999, "bash"))),
+        "gemini": ({}, _make_list_panes_output(("g-session-1", now - timeout - 1, "gemini"))),
+        "remote": ({}, _make_list_panes_output(("c-r-session-1", now - timeout - 1, "claude"))),
+        "past custom timeout": (
+            {"session": {"stale_session_timeout": 5}},
+            _make_list_panes_output(("c-session-1", now - 5 * 60 - 1, "claude")),
+        ),
+        "no tmux": ({}, MagicMock(returncode=1, stdout="")),
+        "attached": ({}, _make_list_panes_output(("c-session-1", now - 7200, "claude", 1))),
+        "detached abandoned": ({}, _make_list_panes_output(("c-session-2", now - timeout - 1, "claude", 0))),
+        "old format": ({}, _make_list_panes_output(("claude-session-1", now - 9999, "bash"))),
+        "empty lines": ({}, MagicMock(returncode=0, stdout="\n\n")),
+        "bad format": ({}, MagicMock(returncode=0, stdout="badline\n")),
+        "bad timestamp": ({}, MagicMock(returncode=0, stdout="c-session-1|notanumber|0|bash\n")),
+    }
+    killed = {name: _cleanup(config, panes, now) for name, (config, panes) in rows.items()}
+    assert {name: kills for name, kills in killed.items() if kills} == {}
+
+
+@pytest.fixture
+def bg_spare_stand_in():
+    """Start a disposable process whose arguments model a Claude bg-spare."""
+    if sys.platform == "win32":
+        # These tests spawn a real disposable process and drive real OS-level
+        # termination (both via the production code's psutil handle and, in one
+        # test, this fixture's own subprocess.Popen handle) -- Windows process
+        # teardown timing across two independent handles for the same PID is
+        # unverified under CI (observed: TimeoutExpired and a state mismatch on
+        # 2026-08-16, PR #37 first run). Same rationale as the real_tmux skips.
+        pytest.skip("bg-spare stand-in process teardown timing unverified on win32 (PR #37)")
+    # Owned, and bounded well below the old 300 seconds: the group reap below is
+    # the normal path, but a killed xdist worker or a suite timeout skips
+    # teardown entirely, and then the sleep is the only thing that ends it.
+    process = spawn_owned_sleeper(
+        OWNED_PROCESS_LIFETIME,
+        "claude",
+        "bg-spare",
+        "--bg-spare",
+        "/tmp/test-spare.sock",
+    )
+    yield process
+    reap(process)
+
+
+def _write_claude_session_state(sessions_dir, process, *, name="test-1", started_at=None, proc_start=None):
+    sessions_dir.mkdir()
+    started_at = psutil.Process(process.pid).create_time() if started_at is None else started_at
+    state_file = sessions_dir / f"{process.pid}.json"
+    record = {
+        "pid": process.pid,
+        "cwd": "/tmp/myproject",
+        "startedAt": int(started_at * 1000),
+        "updatedAt": int((time.time() - 61) * 1000),
+        "name": name,
+        "status": "idle",
+    }
+    if proc_start is not None:
+        record["procStart"] = proc_start
+    state_file.write_text(json.dumps(record))
+    return state_file
+
+
+@pytest.fixture
+def fake_procfs(tmp_path, monkeypatch):
+    """Point the process probe at a synthetic procfs, so the Linux branch runs on any host.
+
+    Returns a writer that records ``starttime`` (stat field 22) for a pid.
+    """
+    root = tmp_path / "proc"
+    root.mkdir()
+    monkeypatch.setattr(process_probe, "_procfs_root", lambda: root)
+
+    def write(pid: int, starttime: int) -> None:
+        (root / str(pid)).mkdir()
+        (root / str(pid) / "stat").write_text(f"{pid} (claude) S {' '.join(['0'] * 18)} {starttime} 0 0\n")
+
+    return write
+
+
+def _run_launch_cleanup(sessions_dir):
+    with (
+        patch("ai_cli.session._claude_sessions_dir", return_value=sessions_dir),
+        patch("ai_cli.session.subprocess.run", return_value=MagicMock(returncode=0, stdout="")),
+    ):
+        cleanup_stale_sessions({})
+
+
+def test_given_orphaned_bg_spare_when_launch_cleanup_runs_then_preserves_process_and_state(tmp_path, bg_spare_stand_in):
+    sessions_dir = tmp_path / "sessions"
+    state_file = _write_claude_session_state(sessions_dir, bg_spare_stand_in)
+    with patch("ai_cli.session._claude_sessions_dir", return_value=sessions_dir):
+        cleanup_stale_sessions({"session": {"orphan_bg_spare_timeout": 1}})
+
+    assert bg_spare_stand_in.poll() is None
+    assert state_file.exists()
+
+
+def test_given_live_tmux_session_when_cleanup_runs_then_preserves_bg_spare_state(tmp_path, bg_spare_stand_in):
+    sessions_dir = tmp_path / "sessions"
+    state_file = _write_claude_session_state(sessions_dir, bg_spare_stand_in)
+    panes = _make_list_panes_output(("c-test-1", int(time.time()), "claude"))
+
+    with (
+        patch("ai_cli.session._claude_sessions_dir", return_value=sessions_dir),
+        patch("ai_cli.session.subprocess.run", return_value=panes),
+    ):
+        cleanup_stale_sessions({"session": {"orphan_bg_spare_timeout": 1}})
+
+    assert bg_spare_stand_in.poll() is None
+    assert state_file.exists()
+
+
+def test_given_live_remote_tmux_session_when_cleanup_runs_then_preserves_bg_spare_state(tmp_path, bg_spare_stand_in):
+    """A remote pane has c-r- prefix while Claude records only its --name value."""
+    sessions_dir = tmp_path / "sessions"
+    state_file = _write_claude_session_state(sessions_dir, bg_spare_stand_in)
+    panes = MagicMock(returncode=0, stdout=f"c-r-test-1|{os.getpid()}\n")
+
+    with (
+        patch("ai_cli.session._claude_sessions_dir", return_value=sessions_dir),
+        patch("ai_cli.session.subprocess.run", return_value=panes),
+    ):
+        cleanup_stale_sessions({"session": {"orphan_bg_spare_timeout": 1}})
+
+    assert bg_spare_stand_in.poll() is None
+    assert state_file.exists()
+
+
+def test_given_live_hyphenated_tmux_session_when_cleanup_runs_then_preserves_bg_spare_state(
+    tmp_path, bg_spare_stand_in
+):
+    sessions_dir = tmp_path / "sessions"
+    state_file = _write_claude_session_state(sessions_dir, bg_spare_stand_in, name="my-project-1")
+    panes = _make_list_panes_output(("c-my-project-1", int(time.time()), "claude"))
+
+    with (
+        patch("ai_cli.session._claude_sessions_dir", return_value=sessions_dir),
+        patch("ai_cli.session.subprocess.run", return_value=panes),
+    ):
+        cleanup_stale_sessions({"session": {"orphan_bg_spare_timeout": 1}})
+
+    assert bg_spare_stand_in.poll() is None
+    assert state_file.exists()
+    assert _session_module._AI_SESSION_RE.fullmatch("c-my-project-1")
+
+
+_STARTED_AT_DRIFT_SECONDS = 30
+
+
+def test_given_live_pid_with_started_at_drift_and_matching_proc_start_when_cleanup_runs_then_keeps_state(
+    tmp_path, bg_spare_stand_in
+):
+    """Claude Code writes ``startedAt`` after its own startup, so a loaded launch drifts past any tolerance."""
+    identity = process_probe.probe_for().capture_identity(bg_spare_stand_in.pid)
+    assert identity is not None
+    sessions_dir = tmp_path / "sessions"
+    state_file = _write_claude_session_state(
+        sessions_dir,
+        bg_spare_stand_in,
+        started_at=psutil.Process(bg_spare_stand_in.pid).create_time() + _STARTED_AT_DRIFT_SECONDS,
+        proc_start=identity.marker,
+    )
+
+    _run_launch_cleanup(sessions_dir)
+
+    assert bg_spare_stand_in.poll() is None
+    assert state_file.exists()
+
+
+def test_given_procfs_live_pid_with_started_at_drift_and_matching_proc_start_when_cleanup_runs_then_keeps_state(
+    tmp_path, bg_spare_stand_in, fake_procfs
+):
+    fake_procfs(bg_spare_stand_in.pid, 15985)
+    sessions_dir = tmp_path / "sessions"
+    state_file = _write_claude_session_state(
+        sessions_dir,
+        bg_spare_stand_in,
+        started_at=psutil.Process(bg_spare_stand_in.pid).create_time() + _STARTED_AT_DRIFT_SECONDS,
+        proc_start=15985,
+    )
+
+    _run_launch_cleanup(sessions_dir)
+
+    assert state_file.exists()
+
+
+def test_given_live_pid_with_started_at_drift_and_no_proc_start_when_cleanup_runs_then_keeps_state(
+    tmp_path, bg_spare_stand_in
+):
+    sessions_dir = tmp_path / "sessions"
+    state_file = _write_claude_session_state(sessions_dir, bg_spare_stand_in, started_at=0)
+
+    _run_launch_cleanup(sessions_dir)
+
+    assert bg_spare_stand_in.poll() is None
+    assert state_file.exists()
+
+
+def test_given_dead_pid_when_cleanup_runs_then_removes_state(tmp_path):
+    if sys.platform == "win32":
+        pytest.skip("bg-spare stand-in process teardown timing unverified on win32 (PR #37)")
+    exited = spawn_owned_sleeper(OWNED_PROCESS_LIFETIME)
+    reap(exited)
+    sessions_dir = tmp_path / "sessions"
+    state_file = _write_claude_session_state(sessions_dir, exited, started_at=time.time())
+
+    _run_launch_cleanup(sessions_dir)
+
+    assert not state_file.exists()
+
+
+def test_given_procfs_live_pid_with_different_proc_start_when_cleanup_runs_then_removes_reused_pid_state(
+    tmp_path, bg_spare_stand_in, fake_procfs
+):
+    """On procfs a differing ``starttime`` proves the pid now belongs to another process."""
+    fake_procfs(bg_spare_stand_in.pid, 20000)
+    sessions_dir = tmp_path / "sessions"
+    state_file = _write_claude_session_state(sessions_dir, bg_spare_stand_in, proc_start=15985)
+
+    _run_launch_cleanup(sessions_dir)
+
+    assert bg_spare_stand_in.poll() is None
+    assert not state_file.exists()
+
+
+# --- resolve_session ---
+
+
+class TestResolveSession:
+    def test_resolve_session_when_name_and_session_exists_then_returns_it(self):
+        mock_result = MagicMock()
+        mock_result.returncode = 0
+        with patch("subprocess.run", return_value=mock_result):
+            result = resolve_session("c-session-", "3")
+        assert result == "c-session-3"
+
+    def test_resolve_session_when_name_not_found_then_finds_recent(self):
+        def mock_run(cmd, **kwargs):
+            m = MagicMock()
+            if "has-session" in cmd:
+                m.returncode = 1
+            elif "list-sessions" in cmd:
+                m.returncode = 1
+                m.stdout = ""
+            else:
+                m.returncode = 0
+                m.stdout = ""
+            return m
+
+        with patch("subprocess.run", side_effect=mock_run):
+            result = resolve_session("c-session-", "99")
+        assert result == ""
+
+    def test_given_lowercase_existing_session_when_prefix_is_uppercase_then_returns_actual_session_name(self):
+        has_session = MagicMock(returncode=1, stdout="")
+        list_sessions = MagicMock(returncode=0, stdout="c-app-1\n")
+        with patch("subprocess.run", side_effect=[has_session, list_sessions]):
+            result = resolve_session("c-APP-", "1")
+
+        assert result == "c-app-1"
+
+    def test_given_lowercase_codex_session_when_prefix_is_uppercase_then_returns_actual_session_name(self):
+        has_session = MagicMock(returncode=1, stdout="")
+        list_sessions = MagicMock(returncode=0, stdout="cx-app-1\n")
+        with patch("subprocess.run", side_effect=[has_session, list_sessions]):
+            result = resolve_session("cx-APP-", "1")
+
+        assert result == "cx-app-1"
+
+
+class TestResolveSessionEdgeCases:
+    def test_resolve_session_when_no_name_and_current_session_matches_then_returns_it(self):
+        def mock_run(cmd, **kwargs):
+            m = MagicMock()
+            if "display-message" in cmd:
+                m.returncode = 0
+                m.stdout = "c-session-5"
+            else:
+                m.returncode = 0
+                m.stdout = ""
+            return m
+
+        with patch("subprocess.run", side_effect=mock_run):
+            result = resolve_session("c-session-", "")
+        assert result == "c-session-5"
+
+    def test_given_lowercase_current_session_when_prefix_is_uppercase_then_returns_actual_session_name(self):
+        current_session = MagicMock(returncode=0, stdout="c-app-5")
+        with patch("subprocess.run", return_value=current_session):
+            result = resolve_session("c-APP-", "")
+
+        assert result == "c-app-5"
+
+
+class TestResolveSessionFallback:
+    def test_resolve_session_when_no_name_and_no_current_session_then_finds_recent(self):
+        """Covers line 362: falls through to find_recent_session."""
+
+        def mock_run(cmd, **kwargs):
+            m = MagicMock()
+            if "display-message" in cmd:
+                m.returncode = 0
+                m.stdout = "other-session"  # doesn't match prefix
+            elif "list-sessions" in cmd:
+                m.returncode = 0
+                m.stdout = "c-session-1 100\n"
+            else:
+                m.returncode = 1
+            return m
+
+        with patch("subprocess.run", side_effect=mock_run):
+            result = resolve_session("c-session-", "")
+        assert result == "c-session-1"
+
+
+# --- detect_repo_root ---
+
+
+class TestDetectRepoRoot:
+    def test_detect_repo_root_when_in_repo_then_returns_path(self):
+        # --git-common-dir returns the .git directory; parent is the repo root.
+        mock_result = MagicMock()
+        mock_result.returncode = 0
+        if os.name == "nt":
+            mock_result.stdout = "C:\\Us" "ers\\user\\projects\\myapp\\.git\n"
+            expected = Path("C:/Us" "ers/user/projects/myapp")
+        else:
+            mock_result.stdout = "/ho" "me/user/projects/myapp/.git\n"
+            expected = Path("/ho" "me/user/projects/myapp")
+        with patch("subprocess.run", return_value=mock_result):
+            result = detect_repo_root()
+        assert result == expected
+
+    def test_detect_repo_root_when_in_worktree_then_returns_main_root(self):
+        # --git-common-dir from a worktree may return a relative path; resolve it.
+        mock_result = MagicMock()
+        mock_result.returncode = 0
+        mock_result.stdout = "../../.git\n"
+        cwd = (
+            Path("C:/Us" "ers/user/projects/myapp/.worktrees/session-1")
+            if os.name == "nt"
+            else Path("/ho" "me/user/projects/myapp/.worktrees/session-1")
+        )
+        expected = Path("C:/Us" "ers/user/projects/myapp") if os.name == "nt" else Path("/ho" "me/user/projects/myapp")
+        with patch("subprocess.run", return_value=mock_result):
+            with patch("ai_cli.session.Path.cwd", return_value=cwd):
+                result = detect_repo_root()
+        assert result == expected
+
+    def test_detect_repo_root_when_not_in_repo_then_returns_none(self):
+        mock_result = MagicMock()
+        mock_result.returncode = 128
+        mock_result.stdout = ""
+        with patch("subprocess.run", return_value=mock_result):
+            result = detect_repo_root()
+        assert result is None
+
+
+@pytest.fixture
+def registered_worktree_repo(tmp_path, monkeypatch):
+    entries = {str(root): {"prefix": "myrepo"} for root in (tmp_path, tmp_path / "repo")}
+    monkeypatch.setattr("ai_cli.config.load_config", lambda **kwargs: {"project_registry": entries})
+
+
+# --- create_worktree ---
+
+
+def _porcelain(*worktree_paths):
+    """``git worktree list --porcelain`` output for the given worktree paths.
+
+    Faithful to git's real format — a ``worktree <path>`` line per block — because
+    the registration check reads those lines exactly. A stub returning a bare path
+    would let a *substring* check pass where the real command's output makes it
+    ambiguous: a container of nested worktrees is a substring of its children's
+    lines. See ``tests/test_worktree_container_collision.py``.
+    """
+    blocks = [f"worktree {path}\nHEAD {'a' * 40}\nbranch refs/heads/wt-{Path(path).name}" for path in worktree_paths]
+    return "\n\n".join(blocks) + "\n\n"
+
+
+def _direnv_status(*, allowed: bool) -> str:
+    """``direnv status --json`` output. ``state.foundRC.allowed`` is 0 only when approved."""
+    return json.dumps({"state": {"foundRC": {"allowed": 0 if allowed else 1, "path": ".envrc"}}})
+
+
+def _stub_worktree_base(upstream="main"):
+    """Stub base+upstream resolution for tests that mock ``subprocess.run`` wholesale.
+
+    ``create_worktree`` resolves the new branch's start-point and the branch it should
+    track by asking git several questions a blanket ``subprocess.run`` mock cannot
+    answer.  These tests assert unrelated behaviour (symlinking, upstream retry,
+    stale-directory recreation), so resolution is stubbed rather than faked.  The
+    resolution behaviour itself is covered against real git repositories in
+    ``tests/test_worktree_base.py`` and ``tests/test_worktree_upstream.py``.
+
+    Pass ``upstream=None`` for the no-upstream case.
+    """
+    base = f"refs/remotes/origin/{upstream}" if upstream else "refs/heads/workspace"
+    return patch("ai_cli.session._resolve_worktree_target", return_value=(base, upstream))
+
+
+@pytest.mark.usefixtures("registered_worktree_repo")
+class TestCreateWorktree:
+    def test_given_worktree_listing_fails_when_registered_worktrees_called_then_it_raises_with_stderr(self, tmp_path):
+        """A genuine listing failure (not the ordinary "no repo here" case) must raise.
+
+        "not a git repository" is deliberately excluded from this — callers probe
+        arbitrary paths, and that specific message degrades to "no worktrees here"
+        so a downstream checkout guard still gets a chance to run (see
+        test_given_a_path_that_is_not_a_repository_when_worktrees_are_listed_then_none_are_reported
+        in test_worktree_container_collision.py). This test covers a different,
+        genuinely anomalous failure.
+        """
+        from ai_cli.session import registered_worktrees
+
+        result = MagicMock(returncode=128, stderr="fatal: unable to read current working directory: Permission denied")
+        with patch("subprocess.run", return_value=result):
+            with pytest.raises(RuntimeError, match="Permission denied"):
+                registered_worktrees(tmp_path)
+
+    # A fake ``git`` found on PATH by bare name; Windows resolves only ``git.exe`` there.
+    @pytest.mark.skipif(sys.platform == "win32", reason="needs a shebang script found as bare `git` on PATH")
+    @pytest.mark.parametrize(
+        ("body", "status"),
+        [("exit 128", "exit 128"), ("kill -9 $$", "killed by signal 9 (SIGKILL)")],
+    )
+    def test_given_git_fails_with_no_stderr_when_worktrees_are_listed_then_the_error_names_the_exit_status(
+        self, tmp_path, monkeypatch, body, status
+    ):
+        from ai_cli.session import registered_worktrees
+
+        fake = tmp_path / "bin"
+        fake.mkdir()
+        (fake / "git").write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (fake / "git").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ.get('PATH', '')}")
+
+        with pytest.raises(RuntimeError) as raised:
+            registered_worktrees(tmp_path)
+
+        assert str(raised.value) == (
+            f"could not list registered git worktrees for {tmp_path}: {status} (no stderr output)"
+        )
+
+    def test_create_worktree_when_no_repo_then_returns_none(self):
+        with patch("ai_cli.session.detect_repo_root", return_value=None):
+            result = create_worktree("myrepo-tst-1")
+        assert result is None
+
+    def test_create_worktree_when_existing_valid_wt_then_returns_it(self, tmp_path):
+        wt_dir = tmp_path / ".worktrees" / "myrepo-tst-1"
+        wt_dir.mkdir(parents=True)
+
+        mock_prune = MagicMock(returncode=0)
+        mock_list = MagicMock(returncode=0, stdout=_porcelain(wt_dir))
+
+        def mock_run(cmd, **kwargs):
+            if "prune" in cmd:
+                return mock_prune
+            if "list" in cmd:
+                return mock_list
+            return MagicMock(returncode=0)
+
+        with patch("ai_cli.session.detect_repo_root", return_value=tmp_path):
+            with patch("subprocess.run", side_effect=mock_run):
+                result = create_worktree("myrepo-tst-1")
+        assert result == wt_dir
+
+    def test_create_worktree_when_new_then_creates_and_returns(self, tmp_path):
+        wt_dir = tmp_path / ".worktrees" / "myrepo-tst-2"
+
+        call_log = []
+
+        def mock_run(cmd, **kwargs):
+            call_log.append(cmd)
+            m = MagicMock(returncode=0)
+            m.stdout = ""
+            if "worktree" in cmd and "add" in cmd:
+                wt_dir.mkdir(parents=True, exist_ok=True)
+            return m
+
+        with patch("ai_cli.session.detect_repo_root", return_value=tmp_path), _stub_worktree_base():
+            with patch("subprocess.run", side_effect=mock_run):
+                result = create_worktree("myrepo-tst-2")
+        assert result == wt_dir
+
+    def test_create_worktree_when_new_worktree_carries_an_envrc_then_it_leaves_the_approval_to_the_agent_start(
+        self, tmp_path
+    ):
+        """Worktree creation runs no direnv command; the agent start approves the .envrc.
+
+        Creation used to approve the new worktree's .envrc, before the launcher's sync,
+        which then replaced the content the approval was keyed on and left the agent's
+        direnv load blocked. The approval runs after the sync and before every agent
+        start (``prepare_project_environment``); tests/test_worktree_envrc_approval.py
+        covers an unapproved root, an already-approved worktree and a fresh one there.
+        """
+        repo_root = tmp_path / "repo"
+        repo_root.mkdir()
+        (repo_root / ".envrc").write_text("export EXAMPLE=value\n")
+        wt_dir = repo_root / ".worktrees" / "myrepo-tst-1"
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd == ["direnv", "status", "--json"]:
+                return MagicMock(returncode=0, stdout=_direnv_status(allowed=False))
+            if cmd[:3] == ["git", "worktree", "add"]:
+                wt_dir.mkdir(parents=True, exist_ok=True)
+                (wt_dir / ".envrc").write_text((repo_root / ".envrc").read_text())
+                return MagicMock(returncode=0, stdout="")
+            return MagicMock(returncode=0, stdout="")
+
+        with (
+            patch("ai_cli.session.detect_repo_root", return_value=repo_root),
+            patch("ai_cli.session.direnv_available", return_value=True),
+            _stub_worktree_base(),
+            patch("subprocess.run", side_effect=fake_run),
+        ):
+            result = create_worktree("myrepo-tst-1")
+
+        assert result == wt_dir
+        assert (wt_dir / ".envrc").is_file()
+        assert not any(call[:1] == ["direnv"] for call in calls)
+
+
+@pytest.mark.usefixtures("registered_worktree_repo")
+class TestCreateWorktreeEdgeCases:
+    def test_given_a_plain_populated_worktree_slot_when_created_then_it_is_recovered_and_recreated(
+        self, tmp_path, capsys
+    ):
+        wt_dir = tmp_path / ".worktrees" / "myrepo-tst-3"
+        wt_dir.mkdir(parents=True)
+        (wt_dir / "leftover.txt").write_text("do not remove\n")
+        add_calls = []
+
+        def mock_run(cmd, **kwargs):
+            if cmd[:3] == ["git", "worktree", "add"]:
+                add_calls.append(cmd)
+                wt_dir.mkdir()
+            return MagicMock(returncode=0, stdout="")
+
+        with (
+            patch("ai_cli.session.detect_repo_root", return_value=tmp_path),
+            patch("ai_cli.session.registered_worktrees", return_value=[]),
+            patch("ai_cli.session.time.time_ns", return_value=1_725_143_900_123_456_789),
+            _stub_worktree_base(),
+            patch("subprocess.run", side_effect=mock_run),
+        ):
+            result = create_worktree("myrepo-tst-3")
+
+        recovered = wt_dir.with_name("myrepo-tst-3-orphaned-1725143900123456789")
+        assert result == wt_dir
+        assert (recovered / "leftover.txt").read_text() == "do not remove\n"
+        assert wt_dir.is_dir()
+        assert add_calls == [
+            ["git", "worktree", "add", str(wt_dir), "-b", "wt-myrepo-tst-3", "refs/remotes/origin/main"]
+        ]
+        assert (
+            f"[launch] worktree: recovered orphaned directory: moved {wt_dir} -> {recovered} (not deleted; review manually)"
+            in capsys.readouterr().err
+        )
+
+
+@pytest.mark.usefixtures("registered_worktree_repo")
+class TestCreateWorktreeEdgeCases2:
+    def test_create_worktree_when_first_add_fails_then_retries_existing_branch(self, tmp_path):
+        """Covers line 444: fallback to existing branch."""
+        wt_dir = tmp_path / ".worktrees" / "myrepo-tst-4"
+        calls = []
+
+        def mock_run(cmd, **kwargs):
+            calls.append(cmd)
+            m = MagicMock(returncode=0, stdout="")
+            if "worktree" in cmd and "add" in cmd and "-b" in cmd:
+                m.returncode = 1  # branch already exists
+            elif "worktree" in cmd and "add" in cmd:
+                wt_dir.mkdir(parents=True, exist_ok=True)
+            return m
+
+        with patch("ai_cli.session.detect_repo_root", return_value=tmp_path), _stub_worktree_base():
+            with patch("subprocess.run", side_effect=mock_run):
+                result = create_worktree("myrepo-tst-4")
+        assert result == wt_dir
+        add_calls = [c for c in calls if "worktree" in c and "add" in c]
+        assert len(add_calls) == 2
+        # The retry checks out the existing branch with NO start-point, so a previous
+        # session's commits on wt-myrepo-tst-4 are never reset to origin/main.
+        assert add_calls[1] == ["git", "worktree", "add", str(wt_dir), "wt-myrepo-tst-4"]
+
+    def test_create_worktree_when_src_not_exists_then_skips_symlink(self, tmp_path):
+        """Covers lines 454-455: src doesn't exist, so no symlink."""
+        wt_dir = tmp_path / ".worktrees" / "myrepo-tst-5"
+
+        def mock_run(cmd, **kwargs):
+            m = MagicMock(returncode=0, stdout="")
+            if "worktree" in cmd and "add" in cmd:
+                wt_dir.mkdir(parents=True, exist_ok=True)
+            return m
+
+        with patch("ai_cli.session.detect_repo_root", return_value=tmp_path), _stub_worktree_base():
+            with patch("subprocess.run", side_effect=mock_run):
+                result = create_worktree("myrepo-tst-5")
+        assert result == wt_dir
+        assert not (wt_dir / ".venv").exists()
+
+    def test_create_worktree_when_adds_fail_then_raises_with_both_diagnostics(self, tmp_path):
+        """A failed add must tell the caller why both creation paths failed."""
+
+        def mock_run(cmd, **kwargs):
+            if cmd[:3] == ["git", "worktree", "list"]:
+                return MagicMock(returncode=0, stdout="", stderr="")
+            stderr = "branch already exists" if "-b" in cmd else "permission denied"
+            return MagicMock(returncode=1, stdout="", stderr=stderr)
+
+        with patch("ai_cli.session.detect_repo_root", return_value=tmp_path), _stub_worktree_base():
+            with patch("subprocess.run", side_effect=mock_run):
+                with pytest.raises(RuntimeError, match=r"branch already exists.*permission denied"):
+                    create_worktree("myrepo-tst-6")
+
+    def test_create_worktree_when_adds_fail_after_another_process_creates_slot_then_does_not_claim_creation(
+        self, tmp_path
+    ):
+        """A directory appearing after failed adds is not this launch's creation."""
+        wt_dir = tmp_path / ".worktrees" / "myrepo-tst-7"
+
+        def mock_run(cmd, **kwargs):
+            if cmd[:3] == ["git", "worktree", "add"]:
+                wt_dir.mkdir(parents=True, exist_ok=True)
+                return MagicMock(returncode=1, stdout="", stderr="slot already exists")
+            return MagicMock(returncode=0, stdout="")
+
+        with patch("ai_cli.session.detect_repo_root", return_value=tmp_path), _stub_worktree_base():
+            with patch("subprocess.run", side_effect=mock_run):
+                with pytest.raises(RuntimeError, match="slot already exists"):
+                    create_worktree("myrepo-tst-7", with_status=True)
+
+    def test_given_initialization_is_blocked_when_second_launch_starts_then_it_waits_for_reuse(self, tmp_path):
+        """A second launcher cannot return a worktree before its creator initializes it."""
+        wt_dir = tmp_path / ".worktrees" / "myrepo-tst-1"
+        slot_lock = threading.Lock()
+        initialization_started = threading.Event()
+        release_initialization = threading.Event()
+        second_finished = threading.Event()
+        results = {}
+
+        class SlotLock:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def __enter__(self):
+                slot_lock.acquire()
+                return self
+
+            def __exit__(self, *_args):
+                slot_lock.release()
+
+        def fake_run(cmd, **_kwargs):
+            if cmd[:3] == ["git", "worktree", "list"]:
+                return MagicMock(returncode=0, stdout=_porcelain(wt_dir) if wt_dir.exists() else "")
+            if cmd[:3] == ["git", "worktree", "add"]:
+                wt_dir.mkdir(parents=True, exist_ok=True)
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        def block_upstream(*_args):
+            initialization_started.set()
+            assert release_initialization.wait(timeout=scaled(2))
+
+        def launch(name):
+            results[name] = create_worktree("myrepo-tst-1", with_status=True)
+            if name == "second":
+                second_finished.set()
+
+        with (
+            patch("ai_cli.session.detect_repo_root", return_value=tmp_path),
+            _stub_worktree_base(),
+            patch("ai_cli.session._set_upstream_or_raise", side_effect=block_upstream),
+            patch("portalocker.Lock", SlotLock),
+            patch("subprocess.run", side_effect=fake_run),
+        ):
+            first = threading.Thread(target=launch, args=("first",))
+            first.start()
+            assert initialization_started.wait(timeout=scaled(2))
+            second = threading.Thread(target=launch, args=("second",))
+            second.start()
+            assert not second_finished.wait(timeout=0.1)
+            release_initialization.set()
+            first.join(timeout=2)
+            second.join(timeout=2)
+
+        assert results == {"first": (wt_dir, True), "second": (wt_dir, False)}
+
+    def test_given_creator_initialization_failure_when_waiter_reuses_then_it_completes_setup(self, tmp_path):
+        """A registered worktree is initialized by the waiter after its creator fails."""
+        wt_dir = tmp_path / ".worktrees" / "myrepo-tst-1"
+        (tmp_path / ".venv").mkdir()
+        slot_lock = threading.Lock()
+        creator_initializing = threading.Event()
+        release_creator_failure = threading.Event()
+        waiter_finished = threading.Event()
+        results = {}
+        calls = []
+
+        class SlotLock:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def __enter__(self):
+                slot_lock.acquire()
+                return self
+
+            def __exit__(self, *_args):
+                slot_lock.release()
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+            if cmd[:3] == ["git", "worktree", "list"]:
+                return MagicMock(returncode=0, stdout=_porcelain(wt_dir) if wt_dir.exists() else "")
+            if cmd[:3] == ["git", "worktree", "add"]:
+                wt_dir.mkdir(parents=True, exist_ok=True)
+            if cmd[:5] == ["git", "-C", str(wt_dir), "symbolic-ref", "--quiet"]:
+                return MagicMock(returncode=0, stdout="recovered-branch\n", stderr="")
+            if cmd[:5] == ["git", "-C", str(wt_dir), "for-each-ref", "--format=%(upstream:short)"]:
+                return MagicMock(returncode=0, stdout="origin/main\n", stderr="")
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        def fail_creator_upstream(_repo_root, branch, _upstream):
+            assert branch == "wt-myrepo-tst-1"
+            creator_initializing.set()
+            assert release_creator_failure.wait(timeout=scaled(2))
+            raise RuntimeError("creator initialization failed")
+
+        def launch(name):
+            try:
+                results[name] = create_worktree("myrepo-tst-1", with_status=True)
+            except RuntimeError as exc:
+                results[name] = str(exc)
+            if name == "waiter":
+                waiter_finished.set()
+
+        with (
+            patch("ai_cli.session.detect_repo_root", return_value=tmp_path),
+            _stub_worktree_base(),
+            patch("ai_cli.session._set_upstream_or_raise", side_effect=fail_creator_upstream) as set_upstream,
+            patch("ai_cli.trust.ensure_workspace_trusted") as ensure_trusted,
+            patch("portalocker.Lock", SlotLock),
+            patch("subprocess.run", side_effect=fake_run),
+        ):
+            creator = threading.Thread(target=launch, args=("creator",))
+            creator.start()
+            assert creator_initializing.wait(timeout=scaled(2))
+            waiter = threading.Thread(target=launch, args=("waiter",))
+            waiter.start()
+            assert not waiter_finished.wait(timeout=0.1)
+            release_creator_failure.set()
+            creator.join(timeout=2)
+            waiter.join(timeout=2)
+
+        assert results["creator"] == "creator initialization failed"
+        assert results["waiter"] == (wt_dir, False)
+        # On Windows without Developer Mode, junctions are created instead of symlinks
+        if sys.platform == "win32":
+            assert (wt_dir / ".venv").exists() and (wt_dir / ".venv").is_dir()
+        else:
+            assert (wt_dir / ".venv").is_symlink()
+        ensure_trusted.assert_called_once_with([tmp_path, wt_dir])
+        assert set_upstream.call_count == 1
+        assert [
+            "git",
+            "-C",
+            str(wt_dir),
+            "for-each-ref",
+            "--format=%(upstream:short)",
+            "refs/heads/recovered-branch",
+        ] in calls
+
+    def test_given_tempdir_probe_fails_when_session_imported_then_it_succeeds(self):
+        script = """
+import tempfile
+tempfile.gettempdir = lambda: (_ for _ in ()).throw(RuntimeError('unexpected tempdir probe'))
+import ai_cli.session
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            env={
+                **os.environ,
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "PYTHONPATH": str(Path(__file__).parent.parent / "src"),
+            },
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+
+    def test_same_worktree_path_when_identity_probe_is_indeterminate_then_raises(self, tmp_path, monkeypatch):
+        first = tmp_path / "first"
+        second = tmp_path / "second"
+        monkeypatch.setattr(Path, "samefile", lambda *_: (_ for _ in ()).throw(PermissionError("denied")))
+
+        from ai_cli.session import _same_worktree_path
+
+        with pytest.raises(RuntimeError, match="could not determine"):
+            _same_worktree_path(first, second)
+
+
+@pytest.mark.usefixtures("registered_worktree_repo")
+class TestCreateWorktreeSymlink:
+    def test_create_worktree_when_venv_exists_then_symlinks(self, tmp_path):
+        """Covers line 455: os.symlink when src exists and dst does not.
+        On Windows without Developer Mode, creates a junction instead of a symlink."""
+        repo_root = tmp_path / "repo"
+        repo_root.mkdir()
+        (repo_root / ".venv").mkdir()
+        wt_dir = repo_root / ".worktrees" / "myrepo-tst-1"
+
+        def fake_run(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and "worktree" in cmd and "add" in cmd:
+                wt_dir.mkdir(parents=True, exist_ok=True)
+            return MagicMock(returncode=0, stdout="")
+
+        with patch("ai_cli.session.detect_repo_root", return_value=repo_root), _stub_worktree_base():
+            with patch("ai_cli.session.get_project_prefix", return_value="session"):
+                with patch("subprocess.run", side_effect=fake_run):
+                    result = create_worktree("myrepo-tst-1")
+
+        # On Windows without Developer Mode, the code falls back to junctions
+        # which report as directories, not symlinks. On other platforms, symlinks work.
+        assert (wt_dir / ".venv").exists()
+        if sys.platform == "win32":
+            # Junction exists as a directory on Windows
+            assert (wt_dir / ".venv").is_dir()
+        else:
+            # Symlink on non-Windows platforms
+            assert (wt_dir / ".venv").is_symlink()
+        assert result == wt_dir
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows-specific WinError 1314 handling")
+    def test_create_worktree_when_symlink_privilege_denied_then_falls_back_to_junction(self, tmp_path):
+        """On Windows without Developer Mode, symlink fails with WinError 1314.
+        The code must catch this and fall back to creating a directory junction instead."""
+        repo_root = tmp_path / "repo"
+        repo_root.mkdir()
+        (repo_root / ".venv").mkdir()
+        wt_dir = repo_root / ".worktrees" / "myrepo-tst-2"
+
+        def fake_run(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and "worktree" in cmd and "add" in cmd:
+                wt_dir.mkdir(parents=True, exist_ok=True)
+            return MagicMock(returncode=0, stdout="")
+
+        # Mock Path.symlink_to to raise WinError 1314 (privilege not held)
+        def mock_symlink_to(self, target, *args, **kwargs):
+            # Simulate WinError 1314: A required privilege is not held by the client
+            # On Windows, OSError from symlink operations has winerror attribute
+            class WindowsPermissionError(OSError):
+                winerror = 1314
+
+            raise WindowsPermissionError(1314, "A required privilege is not held by the client")
+
+        with patch("ai_cli.session.detect_repo_root", return_value=repo_root), _stub_worktree_base():
+            with patch("ai_cli.session.get_project_prefix", return_value="session"):
+                with patch("subprocess.run", side_effect=fake_run):
+                    with patch.object(Path, "symlink_to", mock_symlink_to):
+                        result = create_worktree("myrepo-tst-2")
+
+        # On Windows, the .venv link should exist as a junction (directory), not a symlink
+        assert (wt_dir / ".venv").exists()
+        assert (wt_dir / ".venv").is_dir()
+        # On Windows, junctions report as directories with the reparse point attribute
+        # Python's is_symlink() returns False for junctions
+        assert result == wt_dir
+
+
+@pytest.mark.usefixtures("registered_worktree_repo")
+class TestCreateWorktreeUpstreamGuard:
+    """--set-upstream-to=origin/main must not fail silently."""
+
+    def test_create_worktree_when_set_upstream_fails_once_then_retries_and_succeeds(self, tmp_path):
+        wt_dir = tmp_path / ".worktrees" / "myrepo-tst-1"
+        upstream_attempts = []
+
+        def mock_run(cmd, **kwargs):
+            m = MagicMock(returncode=0, stdout="", stderr=b"")
+            if "worktree" in cmd and "add" in cmd:
+                wt_dir.mkdir(parents=True, exist_ok=True)
+            elif cmd[:2] == ["git", "branch"] and "--set-upstream-to=origin/main" in cmd:
+                upstream_attempts.append(cmd)
+                m.returncode = 1 if len(upstream_attempts) == 1 else 0
+            return m
+
+        with patch("ai_cli.session.detect_repo_root", return_value=tmp_path), _stub_worktree_base():
+            with patch("subprocess.run", side_effect=mock_run):
+                result = create_worktree("myrepo-tst-1")
+
+        assert result == wt_dir
+        assert len(upstream_attempts) == 2
+
+    def test_create_worktree_when_set_upstream_fails_twice_then_raises(self, tmp_path):
+        wt_dir = tmp_path / ".worktrees" / "myrepo-tst-2"
+
+        def mock_run(cmd, **kwargs):
+            m = MagicMock(returncode=0, stdout="", stderr=b"")
+            if "worktree" in cmd and "add" in cmd:
+                wt_dir.mkdir(parents=True, exist_ok=True)
+            elif cmd[:2] == ["git", "branch"] and "--set-upstream-to=origin/main" in cmd:
+                m.returncode = 1
+                m.stderr = b"fatal: branch 'wt-myrepo-tst-2' does not exist"
+            return m
+
+        with patch("ai_cli.session.detect_repo_root", return_value=tmp_path), _stub_worktree_base():
+            with patch("subprocess.run", side_effect=mock_run):
+                with pytest.raises(RuntimeError, match="a worktree branch with no upstream is"):
+                    create_worktree("myrepo-tst-2")
+
+
+# --- find_next_index ---
+
+
+class TestFindNextIndex:
+    def test_given_an_occupied_first_slot_when_finding_the_next_index_then_it_returns_the_second(self):
+        """A legacy remote session (c-r-app-1) and a live codex session occupy their slots
+        even when the prefix case differs."""
+        wrong = []
+        for listing, prefix in (
+            ("c-session-1", "c-session-"),
+            ("c-r-app-1", "c-APP-"),
+            ("cx-session-1", "cx-session-"),
+        ):
+
+            def mock_run(cmd, listing=listing, **kwargs):
+                if cmd == ["tmux", "list-sessions", "-F", "#{session_name}"]:
+                    return MagicMock(returncode=0, stdout=f"{listing}\n")
+                return MagicMock(returncode=1)
+
+            with patch("subprocess.run", side_effect=mock_run):
+                result = find_next_index(prefix)
+            if result != 2:
+                wrong.append((listing, prefix, result))
+        assert wrong == []
+
+    def test_given_live_codex_session_when_naming_a_new_one_then_it_gets_the_next_slot(self):
+        def mock_run(cmd, **kwargs):
+            if cmd[1] == "list-sessions":
+                return MagicMock(returncode=0, stdout="cx-app-1\n")
+            return MagicMock(returncode=1)
+
+        with patch("subprocess.run", side_effect=mock_run):
+            tmux_name, ai_name = build_session_name("cx", "app", "")
+
+        assert (tmux_name, ai_name) == ("cx-app-2", "app-2")
+
+
+# --- find_recent_session ---
+
+
+class TestFindRecentSession:
+    def test_given_tmux_listings_when_finding_the_recent_session_then_the_newest_match_wins(self):
+        """Empty lines and unparseable timestamps are skipped; an uppercase prefix still
+        returns the session's actual lowercase name."""
+        rows = [
+            (MagicMock(returncode=1, stdout=""), "c-session-", ""),
+            (MagicMock(returncode=0, stdout="\n\nc-session-1 100\n\nc-session-2 200\n"), "c-session-", "c-session-2"),
+            (MagicMock(returncode=0, stdout="c-app-1 100\n"), "c-APP-", "c-app-1"),
+            (MagicMock(returncode=0, stdout="c-session-1 notanumber\nc-session-2 200\n"), "c-session-", "c-session-2"),
+            (MagicMock(returncode=0, stdout="other-1 100\nother-2 200\n"), "c-session-", ""),
+        ]
+        wrong = []
+        for result, prefix, expected in rows:
+            with patch("subprocess.run", return_value=result):
+                got = find_recent_session(prefix)
+            if got != expected:
+                wrong.append((result.stdout, prefix, got))
+        assert wrong == []
+
+
+# --- cleanup_stale_sessions edge cases ---
+
+
+# --- _prefix_from_session_name tests ---
+
+
+class TestPrefixFromSessionName:
+    def test_given_session_names_when_extracting_the_prefix_then_each_maps_as_tabled(self):
+        rows = [
+            ("c-mytool-2", "mytool"),
+            ("c-r-myproj-1", "myproj"),
+            ("g-myproj-3", "myproj"),
+            ("p-myproj-3", "myproj"),
+            ("cx-myproj-3", "myproj"),
+            ("g-r-myproj-1", "myproj"),
+            ("something-else", ""),
+            ("", ""),
+            ("c-tool-1", "ai-cli"),
+        ]
+        wrong = [
+            (name, _prefix_from_session_name(name))
+            for name, prefix in rows
+            if _prefix_from_session_name(name) != prefix
+        ]
+        assert wrong == []
+
+
+# --- get_project_prefix tests ---
+
+
+class TestGetProjectPrefix:
+    def test_given_uppercase_registered_prefix_when_naming_new_session_then_outputs_are_lowercase(self, tmp_path):
+        from ai_cli.config import register_project
+
+        repo = tmp_path / "myproject"
+        (repo / ".git").mkdir(parents=True)
+        with patch("ai_cli.config.get_xdg_config_home", return_value=tmp_path / "config"):
+            register_project(repo, "PROJECT")
+            with patch("pathlib.Path.cwd", return_value=repo / ".worktrees" / "session-1"):
+                with patch("subprocess.run", return_value=MagicMock(returncode=1)):
+                    prefix = get_project_prefix()
+                    session_id, ai_name = build_session_name("c", prefix, "")
+        assert prefix == "PROJECT"
+        assert session_id == "c-project-1"
+        assert ai_name == "project-1"
+
+    def test_when_registry_resolves_then_uses_registered_prefix(self):
+        with patch("ai_cli.session.resolve_project_prefix", return_value="PROJECT"):
+            assert get_project_prefix() == "PROJECT"
+
+    def test_when_registry_cannot_resolve_then_raises_registration_error(self):
+        from ai_cli.config import ProjectPrefixError
+
+        with patch(
+            "ai_cli.session.resolve_project_prefix",
+            side_effect=ProjectPrefixError("register with ai register -p . -x PREFIX"),
+        ):
+            with pytest.raises(ProjectPrefixError, match="ai register"):
+                get_project_prefix()
+
+
+class TestIsCurrentProjectResolved:
+    """Guard for the silent 'myproject'/cwd-derived session fallback (#10)."""
+
+    def test_true_when_inside_ai_session(self, monkeypatch):
+        monkeypatch.setenv("AI_TMUX_SESSION", "c-myproject-1")
+        assert is_current_project_resolved() is True
+
+    def test_true_when_registered_project(self, monkeypatch):
+        monkeypatch.delenv("AI_TMUX_SESSION", raising=False)
+        with (
+            patch("ai_cli.session.get_current_project_name", return_value="myproject"),
+            patch("ai_cli.session.load_project_registry", return_value=[{"name": "myproject"}]),
+        ):
+            assert is_current_project_resolved() is True
+
+    def test_true_when_cwd_under_projects_dir(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("AI_TMUX_SESSION", raising=False)
+        proj = tmp_path / "projects"
+        (proj / "foo").mkdir(parents=True)
+        with (
+            patch("ai_cli.session.get_current_project_name", return_value="foo"),
+            patch("ai_cli.session.load_project_registry", return_value=[]),
+            patch("ai_cli.session._get_projects_dir", return_value=proj),
+            patch("ai_cli.session.Path.cwd", return_value=proj / "foo"),
+        ):
+            assert is_current_project_resolved() is True
+
+    def test_false_when_unrelated_dir(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("AI_TMUX_SESSION", raising=False)
+        proj = tmp_path / "projects"
+        proj.mkdir()
+        outside = tmp_path / "elsewhere"
+        outside.mkdir()
+        with (
+            patch("ai_cli.session.get_current_project_name", return_value="elsewhere"),
+            patch("ai_cli.session.load_project_registry", return_value=[]),
+            patch("ai_cli.session._get_projects_dir", return_value=proj),
+            patch("ai_cli.session.Path.cwd", return_value=outside),
+        ):
+            assert is_current_project_resolved() is False
+
+    def test_given_repo_outside_projects_dir_when_registered_via_ai_register_then_resolved_is_true(
+        self, monkeypatch, tmp_path
+    ):
+        from ai_cli.config import register_project
+
+        monkeypatch.delenv("AI_TMUX_SESSION", raising=False)
+        proj = tmp_path / "projects"
+        proj.mkdir()
+        repo = tmp_path / "standalone-repo"
+        (repo / ".git").mkdir(parents=True)
+        (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+        register_project(repo, "myproj")
+        with (
+            patch("ai_cli.session.get_current_project_name", return_value="standalone-repo"),
+            patch("ai_cli.session.load_project_registry", return_value=[]),
+            patch("ai_cli.session._get_projects_dir", return_value=proj),
+            patch("ai_cli.session.Path.cwd", return_value=repo),
+        ):
+            assert is_current_project_resolved() is True

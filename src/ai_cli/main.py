@@ -1,0 +1,3302 @@
+import functools
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import uuid as uuid_module
+from pathlib import Path
+from typing import cast
+
+import click
+import portalocker
+
+# Module aliases used by the call sites throughout this file. Tests can
+# patch on the source module (``patch("ai_cli.config.load_config")``) and
+# the dynamic attribute lookup here picks up the mock. The underscore
+# prefix avoids clashing with the ``config: dict`` parameter name used by
+# several helpers in this file.
+from . import background_attach as _background_attach
+from . import compact_transport as _compact_transport
+from . import config as _config
+from . import direnv_setup as _direnv_setup
+from . import doctor_advisories as _doctor_advisories
+from . import iterm2 as _iterm2
+from . import iterm2_restore as _iterm2_restore
+from . import launch_imports as _launch_imports
+from . import native_deps as _native_deps
+from . import output as _out
+from . import process_manager as _process_manager
+from . import remote_machines as _remote_machines
+from . import self_update as _self_update
+from . import session as _session
+from . import session_migrate_cli as _session_migrate_cli
+from . import session_naming as _session_naming
+from . import session_registry as _session_registry
+from . import tmux_binary
+from . import tmux_setup as _tmux_setup
+from . import transcript_restore as _transcript_restore
+from . import transport as _transport
+from . import tunnel as _tunnel
+from . import zsh_setup as _zsh_setup
+from .cc_migrate import (
+    # The single title resolver for the package. This module used to carry its
+    # own copy, and the two drifted into OPPOSITE semantics -- resume honoring a
+    # rename while adopt resolved by the original title forever. Importing the
+    # one implementation is what stops them diverging again; see
+    # `cc_migrate.transcript_title` for the measurements.
+    transcript_title as _cc_transcript_current_title,
+)
+from .cli_help import HelpGroup, RootHelpGroup
+from .codex_session import EVENT_COMPLETION_OPTIONS
+
+# Backwards-compat re-exports so historical ``patch("ai_cli.main.<name>")``
+# call sites in the test suite keep working.
+from .config import (  # noqa: F401
+    DEFAULT_CONFIG,
+    WORKTREE_DIR,
+    ProjectPrefixError,
+    _find_project_dir,
+    _get_main_project_dir,
+    _get_main_project_name,
+    _get_project_prefix_by_name,
+    _get_project_registry_path,
+    _get_projects_dir,
+    _migrate_xdg_dir,
+    get_current_project_name,
+    get_project_aliases,
+    get_xdg_cache_home,
+    get_xdg_config_home,
+    get_xdg_state_home,
+    load_config,
+    load_project_registry,
+    register_project,
+    resolve_project_prefix_by_name,
+    validate_registry_completeness,
+)
+from .copier_update import COMMANDS as _COPIER_COMMANDS
+from .iterm2 import (  # noqa: F401
+    _DEFAULT_ITERM2_CONFIG,
+    _assign_iterm2_color_slot,
+    _configure_tmux_for_iterm2,
+    _current_pane_tty,
+    _emit_iterm2_profile_setup,
+    _is_iterm2,
+    _iterm2_palette,
+    _iterm2_session_type,
+    _iterm2_state_dir,
+    _iterm_pane_tty_for_tmux_session,
+    _load_iterm2_config,
+    _release_iterm2_color_slot,
+    _resolve_iterm2_config,
+    _set_iterm2_name_by_tty,
+)
+from .launch_log_commands import COMMANDS as _LAUNCH_LOG_COMMANDS
+from .launch_reporter import LaunchReporter
+from .migrate_session_help import MIGRATE_SESSION_HELP as _MIGRATE_SESSION_HELP
+from .name_commands import COMMANDS as _RENAME_COMMANDS
+from .output import Tag, Untagged
+from .process_manager import (  # noqa: F401
+    _ensure_circusd,
+)
+from .session import (  # noqa: F401
+    _AI_SESSION_RE,
+    _resolve_is_remote,
+    _sweep_stale_iterm2_profiles,
+    build_session_name,
+    cleanup_stale_sessions,
+    create_worktree,
+    detect_repo_root,
+    find_next_index,
+    find_recent_session,
+    get_project_prefix,
+    resolve_session,
+)
+from .session_cli import attach as _session_attach
+from .session_cli import command as _session_cli
+from .session_cli import install as _launch_install
+from .session_commands import sessions as _sessions_group
+from .session_launch import claude_resume as _claude_resume
+from .session_launch import engine_command as _engine_command
+from .session_launch import identity as _session_identity
+from .session_launch import migration as _launch_migration
+from .session_launch import remote as _remote_launch
+from .session_launch import terminal as _terminal
+from .session_launch.remote import _REMOTE_SHELL_PROBE_CMD as _REMOTE_SHELL_PROBE_CMD
+from .session_script import get_engine_script  # noqa: F401
+from .transport import (  # noqa: F401
+    _ensure_tailscale_up,
+    _ensure_vpn_watcher,
+    _is_vpn_active,
+    _maybe_stop_vpn_watcher,
+    _monotonic,
+    _run_transport_loop,
+    _write_transport_state,
+)
+from .tunnel import (  # noqa: F401
+    _cmd_cdp_start,
+    _cmd_cdp_status,
+    _cmd_cdp_stop,
+    _cmd_tunnel_start,
+    _cmd_tunnel_status,
+    _cmd_tunnel_stop,
+    _ensure_nats_tunnel,
+    _find_chrome_binary,
+)
+
+# MAINTENANCE: when editing ai-cli, also update:
+#   - docs/reference/cli.md and the README command index: regenerate them from the command
+#     declarations with `uv run python scripts/generate_docs.py`; never edit them by hand
+#   - docs/tools/ai-cli-usage.md (narrative guide: session naming, transport, auto-resume)
+#   - README.md prose (if CLI behaviour changes)
+#   - Code comments in this file (especially around session naming, resume logic, mosh/transport)
+#   - deploy note (reinstall in uv tool and extra_venvs)
+
+
+# --- Helpers ---
+
+
+def _find_cc_session_by_title(cwd: Path, title: str) -> "Path | None":
+    """Return the newest eligible CC transcript under ``cwd`` whose ``customTitle`` is ``title``.
+
+    Claude Code transcript filenames are session UUIDs.  Callers pass the
+    returned stem to ``--resume <session-id>`` to resume that session directly.
+    See :func:`_claude_resume._find_cc_session_candidates_by_title` for eligibility rules.
+    """
+    matches = _claude_resume._find_cc_session_candidates_by_title(cwd, title)
+    return matches[0] if matches else None
+
+
+def _cc_restart_records(project: Path, cwd: Path, title: str, newest: Path | None) -> tuple[Path, Path, float] | None:
+    """Read the optional SessionEnd identity and the path shown by the launch-resume hook.
+
+    The periodic stamp must belong to the same run as the end record. Its path
+    was picked by project mtime, while SessionEnd received the UUID from Claude Code.
+    Without a stamp, the hook also uses project mtime to name the transcript.
+    """
+    from .session_migrate import utc_instant
+
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", title) or ".." in title:
+        return None
+    root = Path.home() / ".claude" / "resume"
+    end = _background_attach._read_json(root / "launch" / f"{title}.end.json")
+    if not isinstance(end, dict) or end.get("key") != title:
+        return None
+    identity = ("key", "pid", "pane_id", "boot_id", "ended_at")
+    if any(not end.get(key) for key in identity):
+        return None
+    ended = utc_instant(end["ended_at"])
+    session_id = end.get("session_id")
+    if ended is None or not isinstance(session_id, str):
+        return None
+    try:
+        own = project / f"{uuid_module.UUID(session_id)}.jsonl"
+        stamp_path = root / "boot-stamps" / f"{title}.json"
+        stamp = _background_attach._read_json(stamp_path)
+        if stamp is None and not stamp_path.exists():
+            if own == newest and _background_attach.is_copy_title(_cc_transcript_current_title(own), title):
+                return own, own, ended.timestamp()
+            return None
+        if not isinstance(stamp, dict) or stamp.get("cwd") != str(cwd):
+            return None
+        stamped = stamp.get("transcript_path")
+        if not isinstance(stamped, str) or any(end[key] != stamp.get(key) for key in identity):
+            return None
+        expected = Path(stamped)
+        if expected.parent != project or expected.suffix != ".jsonl":
+            return None
+        _claude_resume._cc_session_id(expected)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return own, expected, ended.timestamp()
+
+
+def _pick_cc_restart_transcript(cwd: Path, title: str) -> Path | None:
+    """Require the restart's identity evidence to agree before handing off a transcript."""
+    project = _claude_resume._cc_project_dir(cwd)
+    try:
+        newest = max(
+            ((path.stat().st_mtime, path) for path in project.glob("*.jsonl")), key=lambda entry: entry[0], default=None
+        )
+    except OSError as exc:
+        raise _claude_resume._ClaudeRestartTranscriptError(
+            f"Cannot restart '{title}': could not read transcript timestamps."
+        ) from exc
+    recorded = _cc_restart_records(project, cwd, title, newest[1] if newest is not None else None)
+    if recorded is not None:
+        own, expected, ended = recorded
+        if own == expected and newest is not None and newest[0] > ended:
+            expected = newest[1]
+        if own == expected and not own.is_file():
+            raise _claude_resume._ClaudeRestartTranscriptError(
+                f"Cannot restart '{title}': recorded transcript {own.stem} is missing."
+            )
+    else:
+        own = _claude_resume._pick_cc_resume_transcript(cwd, title, None)
+        expected = newest[1] if newest is not None else None
+    if own is not None and expected is not None and own != expected:
+        raise _claude_resume._ClaudeRestartTranscriptError(
+            f"Cannot restart '{title}': transcript {own.stem} disagrees with {expected.stem}."
+        )
+    return own
+
+
+def _write_stable_session_script(tmux_session: str) -> bool:
+    """Bring ``sessions/<tmux_session>.sh`` in line with persisted metadata.
+
+    A changed script bumps its mtime, which the running wrapper's hot-reload watches —
+    so a live session picks up a new template on its next restart without a full
+    ``ai c`` relaunch. An unchanged script is left untouched. Returns False only when
+    the session has no usable metadata.
+    """
+    return _sync_stable_session_script(tmux_session) is not None
+
+
+def _sync_stable_session_script(tmux_session: str) -> "bool | None":
+    """Regenerate a session's stable script from metadata, skipping no-op writes.
+
+    Returns True if the on-disk script changed, False if it was already current, and
+    None if the session has no usable ``session-meta-*.json``.
+
+    A probe session that cannot be regenerated is skipped without a warning: it is
+    throwaway and never relaunched, so the failure (typically a repository with no
+    registered task prefix) is nothing the user should fix.
+    """
+    state_dir = _config.get_xdg_state_home()
+    meta_path = state_dir / f"session-meta-{tmux_session}.json"
+    if not meta_path.exists():
+        return None
+    loaded = None
+    try:
+        loaded = meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        script = _engine_command._engine_script_from_meta(meta, expected_session=tmux_session)
+    except Exception as exc:
+        if isinstance(loaded, dict) and loaded.get("probe"):
+            return None
+        _out.emit(Tag.UPDATE, "refresh", f"  (warning: could not regenerate {tmux_session}: {exc})", err=True)
+        return None
+    return _engine_command._write_launch_script_if_changed(state_dir / "sessions" / f"{tmux_session}.sh", script)
+
+
+# --- Command implementations (invoked by Click handlers below) ---
+
+
+def _do_reconnect(requested: "list[int] | None", config: dict) -> None:
+    # List remote tmux sessions and print reconnect commands.
+    remote_cfg = _config.get_remote_machine(config)
+    host = remote_cfg.get("host", "")
+    user = remote_cfg.get("user", "ubuntu")
+    if not host:
+        _out.error(Tag.REMOTE, "reconnect", "[remote] host not set in ~/.config/ai-cli-utils/config.toml")
+        sys.exit(1)
+
+    # The remote host's tmux, found by its own PATH: this host's [tmux] binary does not apply there.
+    probe = subprocess.run(
+        ["ssh", f"{user}@{host}", tmux_binary.REMOTE, "list-sessions", "-F", "#{session_name}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        _out.error(Tag.REMOTE, "reconnect", "could not list remote tmux sessions")
+        sys.exit(1)
+
+    remote_sessions = [s.strip() for s in probe.stdout.splitlines() if s.strip().startswith("c-r-")]
+    if not remote_sessions:
+        _out.emit(Tag.REMOTE, "reconnect", "No remote CC sessions found on server.")
+        sys.exit(0)
+
+    if requested:
+        remote_sessions = [s for s in remote_sessions if any(s.endswith(f"-{n}") for n in requested)]
+
+    if not remote_sessions:
+        _out.emit(Tag.REMOTE, "reconnect", f"No matching remote sessions for: {requested}")
+        sys.exit(0)
+
+    aliases = _config.get_project_aliases()
+
+    # Load active transport state files for annotation
+    _state_dir = _config.get_xdg_state_home()
+    _transport_by_session: dict[str, str] = {}
+    for _td in _transport.live_transport_states(_state_dir):
+        _transport_by_session[str(_td.get("session", ""))] = str(_td.get("transport", ""))
+
+    _out.emit(
+        Tag.REMOTE, "reconnect", f"Found {len(remote_sessions)} remote session(s). Run each in a separate terminal:\n"
+    )
+    for session_name in sorted(remote_sessions):
+        # The remote machine owns its host alias. Keep its complete title and use
+        # only known project aliases to select the project, without resolving a local alias.
+        title = session_name.removeprefix("c-r-")
+        proj_prefix = next(
+            (alias for alias in sorted(aliases, key=len, reverse=True) if title.startswith(f"{alias}-")), ""
+        )
+        _transport_tag = ""
+        _transport_kind = _transport_by_session.get(session_name, "")
+        if _transport_kind:
+            _transport_tag = f"  [{_transport_kind} connected]"
+        project_arg = f" -p {shlex.quote(proj_prefix)}" if proj_prefix else ""
+        _out.emit(Tag.REMOTE, "reconnect", f"  ai c {shlex.quote(session_name)} -R{project_arg}{_transport_tag}")
+    sys.exit(0)
+
+
+def _do_ls(show_all: bool) -> None:
+    sockets = tmux_binary.discover_sockets()
+    any_server_ok = False
+    first_error: tuple[str, int, object] | None = None
+    sessions_by_name: dict[str, int] = {}
+    session_sockets: dict[str, list[str]] = {}
+    for sock in sockets:
+        try:
+            argv = tmux_binary.argv_for_socket(sock, "list-sessions", "-F", "#{session_name} #{session_activity}")
+        except tmux_binary.TmuxBinaryMissing as exc:
+            _out.emit(Tag.SESSIONS, "list", str(exc), err=True)
+            sys.exit(1)
+        try:
+            res = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError:
+            _out.emit(Tag.SESSIONS, "list", f"tmux executable not found: {argv[0]}", err=True)
+            sys.exit(1)
+        if res.returncode != 0:
+            stderr = getattr(res, "stderr", None)
+            if not (res.returncode == 1 and tmux_binary.is_no_server_error(stderr)) and first_error is None:
+                first_error = (argv[0], res.returncode, stderr)
+            continue
+        any_server_ok = True
+        for line in res.stdout.strip().splitlines():
+            if not line:
+                continue
+            parts = line.split()
+            name = parts[0]
+            try:
+                activity = int(parts[1]) if len(parts) > 1 else 0
+            except ValueError:
+                activity = 0
+            if not show_all and not _AI_SESSION_RE.match(name):
+                continue
+            session_sockets.setdefault(name, []).append(sock)
+            if name not in sessions_by_name or activity > sessions_by_name[name]:
+                sessions_by_name[name] = activity
+    if not any_server_ok:
+        if first_error is not None:
+            err_bin, err_code, err_stderr = first_error
+            detail = tmux_binary.stderr_text(err_stderr) or f"exit status {err_code}"
+            resolved = tmux_binary.which() or err_bin
+            _out.emit(
+                Tag.SESSIONS,
+                "list",
+                f"tmux ({resolved}) failed: {detail}. "
+                "If another tmux build started the running server, set [tmux] binary in config.toml.",
+                err=True,
+            )
+            sys.exit(1)
+        _out.emit(Tag.SESSIONS, "list", "No tmux sessions found (is tmux running?)", err=True)
+        sys.exit(0)
+
+    now = int(time.time())
+    sessions = list(sessions_by_name.items())
+
+    if not sessions:
+        msg = (
+            "No tmux sessions found." if show_all else "No ai-cli sessions found. Use --all to show all tmux sessions."
+        )
+        _out.emit(Tag.SESSIONS, "list", msg)
+        sys.exit(0)
+
+    sessions.sort(key=lambda x: x[1], reverse=True)
+
+    def _human_age(ts: int) -> str:
+        delta = now - ts
+        if delta < 60:
+            return f"{delta}s"
+        if delta < 3600:
+            return f"{delta // 60}m"
+        if delta < 86400:
+            return f"{delta // 3600}h"
+        return f"{delta // 86400}d"
+
+    def _project_from_session(name: str) -> str:
+        """Extract project prefix from a provider session name."""
+        parts = name.split("-")
+        # Format: {c|g|p|cx}[-r]-{project}-{index}
+        if len(parts) >= 3 and parts[0] in ("c", "g", "p", "cx"):
+            start = 2 if parts[1] == "r" else 1
+            # project is everything between start and last segment
+            return "-".join(parts[start:-1]) if len(parts) > start + 1 else parts[start]
+        return name
+
+    # fzf is an optional nicety, never a prerequisite: a list command must not mutate
+    # the machine it runs on. Installing a system package here needed root, so on an
+    # ordinary account it printed a package-manager permission error before falling
+    # through to the plain list anyway -- and on a root account it would have silently
+    # installed software nobody asked for.
+    fzf = shutil.which("fzf")
+
+    file_clients = {
+        name: _session_attach._g_session_client_from_files(name) for name, _ in sessions if name.startswith("g-")
+    }
+    live_pane_clients: dict[str, str | None] = (
+        _session_attach._probe_all_g_session_clients_from_tmux(sockets)
+        if any(client is None for client in file_clients.values())
+        else {}
+    )
+
+    def _client_tag(name: str) -> str:
+        if not name.startswith("g-"):
+            return ""
+        client = file_clients.get(name)
+        if client is None:
+            client = live_pane_clients.get(name)
+        if client == "agy":
+            return " [agy]"
+        if client == "gemini":
+            return " [legacy gemini]"
+        return ""
+
+    if fzf:
+        lines = [
+            f"{name}\t{_project_from_session(name)}{_client_tag(name)}\t{_human_age(activity)}"
+            for name, activity in sessions
+        ]
+        result = subprocess.run(
+            [
+                fzf,
+                "--ansi",
+                "--reverse",
+                "--prompt=session> ",
+                "--delimiter=\t",
+                "--with-nth=1,2,3",
+                "--preview-window=hidden",
+            ],
+            input="\n".join(lines),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            sys.exit(0)
+        selected = result.stdout.strip().split("\t")[0]
+        matched = session_sockets.get(selected, [tmux_binary.DEFAULT_SOCKET])
+        if len(matched) > 1:
+            names = ", ".join(matched)
+            _out.emit(
+                Tag.ATTACH,
+                "attach",
+                f"Session '{selected}' exists on multiple tmux sockets ({names}). "
+                f"Attach explicitly with: tmux -L <socket> attach-session -t {selected}",
+                err=True,
+            )
+            sys.exit(1)
+        selected_socket = None if matched[0] == tmux_binary.DEFAULT_SOCKET else matched[0]
+        if selected_socket:
+            _claude_resume._resume_suspended_panes(selected, socket=selected_socket)
+            _terminal._attach_terminal(selected, socket=selected_socket)
+        else:
+            _claude_resume._resume_suspended_panes(selected)
+            _terminal._attach_terminal(selected)
+    else:
+        # Plain list fallback
+        for i, (name, activity) in enumerate(sessions, 1):
+            project = _project_from_session(name)
+            project_label = f"  ({project})" if project != name else ""
+            _out.emit(
+                Tag.SESSIONS, "list", f"  {i}. {name}{project_label}{_client_tag(name)}  {_human_age(activity)} ago"
+            )
+        _out.emit(Tag.SESSIONS, "list", "\nTo attach: ai attach <name>")
+        _out.emit(Tag.SESSIONS, "list", "Install fzf for an interactive picker.", err=True)
+        sys.exit(0)
+
+
+def _do_color(color_arg: str) -> None:
+    _ai_name_env = os.environ.get("AI_TMUX_SESSION", "")
+    if not _ai_name_env:
+        _out.emit(Tag.COLOR, "set", "not inside an ai session (AI_TMUX_SESSION not set)", err=True)
+        sys.exit(1)
+    # Resolve color arg: named palette entry or raw hex
+    _iterm2_cfg_c = _iterm2._load_iterm2_config()
+    _palette_c = dict(_iterm2._iterm2_palette(_iterm2_cfg_c))
+    if color_arg.startswith("#"):
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", color_arg):
+            _out.emit(Tag.COLOR, "set", f"unknown color '{color_arg}'. Use a palette name or #RRGGBB.", err=True)
+            sys.exit(1)
+        _new_hex = color_arg
+    elif color_arg in _palette_c:
+        _new_hex = f"#{_palette_c[color_arg]}"
+    else:
+        _out.emit(Tag.COLOR, "set", f"unknown color '{color_arg}'. Use a palette name or #RRGGBB.", err=True)
+        sys.exit(1)
+    # Determine engine from session name convention
+    _engine_c = "g" if _ai_name_env.startswith("g-") else "c"
+    _session_type_c = _iterm2._iterm2_session_type(_engine_c)
+    try:
+        from . import icon_generator as _ig_c
+
+        _icon_color_c = _iterm2._resolve_iterm2_config(_iterm2_cfg_c, _ai_name_env).get("icon_color")
+        _ig_c.cleanup_session_files(_ai_name_env)
+        _icon_path_c = _ig_c.generate_session_icon(_ai_name_env, _new_hex, _session_type_c, _icon_color_c)
+        _ig_c.generate_dynamic_profile(_ai_name_env, _new_hex, _session_type_c, _icon_path_c)
+    except Exception as e:
+        _out.emit(Tag.COLOR, "set", f"icon generation failed: {e}", err=True)
+    if _iterm2._is_iterm2():
+        _color_no_hash_c = _new_hex.lstrip("#")
+        _safe_name_c = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", _ai_name_env)
+        _profile_name_c = f"ai-cli:{_safe_name_c}"
+        _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetProfile={_profile_name_c}\007", nl=False)
+        _out.raw(Untagged.TERMINAL_CONTROL, f"\033]1337;SetColors=tab={_color_no_hash_c}\007", nl=False)
+        sys.stdout.flush()
+    _out.emit(Tag.COLOR, "set", f"Color updated to {_new_hex}")
+    sys.exit(0)
+
+
+# --- Session launch (default command — `ai c NAME`, `ai g NAME`) ---
+
+
+def _in_own_tmux_session(tmux_session: str) -> bool:
+    """Whether this process runs in a pane of ``tmux_session``, as tmux itself reports for ``$TMUX_PANE``."""
+    pane = os.environ.get("TMUX_PANE", "")
+    if not os.environ.get("TMUX") or not pane:
+        return False
+    try:
+        res = subprocess.run(
+            tmux_binary.argv("display-message", "-p", "-t", pane, "#{session_name}"),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return res.returncode == 0 and res.stdout.strip() == tmux_session
+
+
+def _finish_migrations_on_restart(tmux_session: str, ai_name: str, reporter: LaunchReporter) -> None:
+    """Finish each migration to ``ai_name`` this host records unfinished, as its supervisor restarts the agent.
+
+    The session wrapper calls this between one agent's exit and the next agent's start, the
+    restart's equivalent of the launch-time finish in :func:`_launch_migration._finish_recorded_migrations`. No
+    agent of this session runs then, but its own tmux session still hosts ``ai_name``, so that
+    one tmux session, and only once tmux confirms this process runs inside it, is left out of
+    the finish's live check. Every other check stands: a live agent named OLD or inside OLD's
+    slot, or any tmux session hosting OLD, refuses the finish, and a live agent named
+    ``ai_name`` or inside its slot, or another tmux session hosting it, makes the finish defer
+    the parts that write that session's files and do the rest. A finish that refuses, raises
+    or leaves a part never stops the restart: each such pair is one warning naming the
+    ``--finish`` command, except a pair left with deferred parts only, which warns only the
+    first time (:func:`_launch_migration._report_deferral`). Only a pair with no ``finished`` row is tried, so a
+    restart with nothing pending costs one ledger read.
+    """
+    from .session_migrate import _session_variants, _tmux_names, finish_session, noted_deferral, pending_finishes
+    from .session_migrate_status import deferred_only, failure_reason, finish_command, left_after
+
+    pending = pending_finishes(ai_name, _config.get_xdg_state_home())
+    if not pending:
+        return
+    own = tmux_session if tmux_session in _session_variants(ai_name) and _in_own_tmux_session(tmux_session) else None
+
+    def others() -> list[str]:
+        return [name for name in _tmux_names() if name != own]
+
+    def progress(line: str) -> None:
+        reporter.phase("migrate").outcome(line)
+
+    for old, repo in pending:
+        pair = f"migration {old} -> {ai_name}"
+        command = finish_command(old, ai_name, repo)
+        progress(f"{pair}: finishing before the agent restarts")
+        noted = noted_deferral(old, ai_name)
+        try:
+            result = finish_session(
+                repo,
+                old,
+                ai_name,
+                regenerate_script=_engine_command._engine_script_from_meta,
+                tmux_names=others,
+                progress=progress,
+            )
+        except Exception as exc:  # a refused or failed finish never stops the restart
+            reason = failure_reason(exc)
+            reporter.warning("migrate", f"{pair} not finished: {reason}; restarting the agent; run `{command}`")
+            continue
+        for move in result.moves:
+            reporter.detail("migrate", move.describe())
+        left = left_after(result)
+        if deferred_only(left):
+            _launch_migration._report_deferral(reporter, old, ai_name, repo, sorted(left), noted)
+        elif left:
+            named = "; ".join(f"{part} ({status})" for part, status in left.items())
+            reporter.warning("migrate", f"{pair} partial; parts left: {named}; restarting the agent; run `{command}`")
+        else:
+            progress(f"finished the migration {old} -> {ai_name}")
+        for straggler in result.references_left:
+            reporter.warning("migrate", f"{pair}: reference left: {straggler}")
+
+
+def _naming_from_internal_args(args: list[str]) -> tuple[_session_identity._NamingRequest, str]:
+    """``_session_identity._naming_cli_args``'s flags, plus ``--project``, read back on the remote host."""
+    custom = project = None
+    flags = set()
+    rest = list(args)
+    while rest:
+        arg = rest.pop(0)
+        if arg in ("--name", "--project") and rest:
+            value = rest.pop(0)
+            custom, project = (value, project) if arg == "--name" else (custom, value)
+        else:
+            flags.add(arg)
+    return (
+        _session_identity._NamingRequest(
+            custom=custom,
+            with_name="--with-name" in flags,
+            no_name="--no-name" in flags,
+            session_names=True if "--session-names" in flags else None,
+            allow_name="--allow-name" in flags,
+        ),
+        project or "",
+    )
+
+
+# --- Click command tree ---
+
+
+def _restart_options(func):
+    for short, long, help_text in (
+        ("-X", "--restart-session", "Restart one idle managed session; optional title, UUID or tmux name"),
+        ("-Y", "--restart-check", "Check restart gates without acting; optional target"),
+    ):
+        func = click.option(short, long, is_flag=False, flag_value="", default=None, help=help_text)(func)
+    func = click.option(
+        *EVENT_COMPLETION_OPTIONS,
+        is_flag=True,
+        help="Return a JSON launch receipt without waiting for replacement registration (requires -X)",
+    )(func)
+    return click.option("-j", "--json", "restart_json", is_flag=True, help="Print restart results as JSON")(func)
+
+
+def _restart_cli(restart_session, restart_check, restart_json, options=None, *, event_completion=False):
+    from . import session_restart as restart
+
+    if restart_session is not None and restart_check is not None:
+        raise click.UsageError("choose --restart-session or --restart-check")
+    if event_completion and restart_session is None:
+        raise click.UsageError("--event-completion requires --restart-session")
+    restart_json = restart_json or event_completion
+    target = restart_check if restart_check is not None else restart_session
+    check = restart_check is not None
+    try:
+        if options:
+            target = _restart_launch_target(
+                target, check, options, json_output=restart_json, event_completion=event_completion
+            )
+        report = restart.restart(target or None, check=check, event_completion=event_completion)
+    except (
+        restart.Refusal,
+        _config.ProjectPrefixError,
+        _session_naming.HostAliasError,
+        _session.SessionSlotAmbiguityError,
+    ) as exc:
+        report = restart._report(getattr(exc, "reason", "target"), detail=str(exc))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        report = restart._report("unavailable", detail="restart target or remote route unavailable")
+    if restart_json:
+        _out.raw(Untagged.JSON, json.dumps(report, sort_keys=True))
+    else:
+        _out.emit(
+            Tag.SESSION,
+            "session",
+            "restart; " + "; ".join(f"{key}={value}" for key, value in report.items() if key != "remedy"),
+        )
+        if report.get("remedy"):
+            _out.emit(Tag.SESSION, "session", report["remedy"])
+    raise SystemExit(
+        0
+        if report["reason"] in ("restarted", "ready", "detached")
+        or (event_completion and report["reason"] == "started")
+        else 1
+    )
+
+
+def _restart_launch_target(target, check, options, *, json_output=False, event_completion=False):
+    """Resolve only. Never enter launch, update, allocation or cleanup paths."""
+    from .session_restart import Refusal
+
+    if options.get("remote"):
+        # Resolve the convention on the host that owns the session. No mosh or
+        # remote allocator: a restart must never create or attach to a session.
+        remote = _config.get_remote_machine(_config.load_config(), options.get("remote_machine", ""))
+        if not remote.get("host"):
+            raise Refusal("target", "remote host is not configured")
+        argv = ["ai", "c"]
+        if options.get("name"):
+            argv.append(options["name"])
+        if options.get("project"):
+            argv += ["-p", options["project"]]
+        argv += ["--is-remote", "-Y" if check else "-X"]
+        if target:
+            argv.append(target)
+        argv += ["-j"]
+        if event_completion:
+            argv.append("--event-completion")
+        result = subprocess.run(
+            _session_migrate_cli._remote_ai_command(remote, argv), capture_output=True, text=True, check=False
+        )
+        # Pass through only structured results, never remote diagnostics.
+        try:
+            report = json.loads(result.stdout)
+            if not isinstance(report, dict) or "reason" not in report:
+                raise ValueError
+        except ValueError:
+            raise Refusal("unavailable", "remote restart returned no structured result") from None
+        if json_output:
+            _out.raw(Untagged.JSON, json.dumps(report))
+        else:
+            _out.emit(
+                Tag.SESSION, "session", "restart; " + "; ".join(f"{key}={value}" for key, value in report.items())
+            )
+        raise SystemExit(result.returncode)
+    if target:
+        return target
+    name = options.get("name", "")
+    if not name:
+        raise Refusal("target", "an existing session slot is required")
+    override = options.get("project_prefix")
+    project = options.get("project")
+    prefix = (
+        _config.validate_task_prefix(override)
+        if override
+        else (
+            _config.resolve_project_prefix_by_name(_config.resolve_project_alias(project))
+            if project
+            else _session.get_project_prefix()
+        )
+    )
+    loaded = _config.load_config()
+    launch_naming = _session_naming.resolve_launch_naming(prefix, loaded)
+    session, _ = _session.build_session_name(
+        "c",
+        launch_naming.prefix,
+        name,
+        loaded,
+        is_remote=options.get("is_remote", False),
+        legacy_prefix=launch_naming.legacy_prefix,
+    )
+    return session
+
+
+@click.group(
+    name="ai",
+    cls=RootHelpGroup,
+    invoke_without_command=True,
+    context_settings={"help_option_names": ["-h", "--help"], "max_content_width": 100},
+)
+@click.option("-V", "--version", is_flag=True, help="Show version and exit")
+@_restart_options
+@click.pass_context
+def _cli_group(ctx, version, restart_session, restart_check, restart_json, event_completion):
+    """Unified AI CLI for Claude Code, Antigravity (agy), Pi, and Codex.
+
+    Every command and subcommand is listed below with its one-line use, then again in the
+    complete reference with its usage, full description and every option, hidden ones included.
+    `-h` and `--help` print this same text at every level: `ai -h` and `ai COMMAND -h` agree."""
+    _out.utf8_stdout_on_windows()
+    if version:
+        _out.raw(Untagged.VERSION, _launch_install._pkg_version_string())
+        ctx.exit(0)
+    if restart_session is not None or restart_check is not None or event_completion:
+        _restart_cli(restart_session, restart_check, restart_json, event_completion=event_completion)
+    if ctx.invoked_subcommand is None:
+        _out.raw(Untagged.HELP, ctx.get_help())
+        ctx.exit(0)
+
+
+@_cli_group.command(
+    "exit-session",
+    help="Persist a final exit and stop the exact recorded session processes. Without NAME, require a verified "
+    "ancestor session record. Older supervisors without recorded process identities must first be relaunched. "
+    "Self-exit hands cleanup to an independent worker; cleanup failures remain in the registry for retry. "
+    "Remote mirrors use an acknowledged owning-host generation receipt.",
+)
+@click.argument("name", required=False)
+@click.option("-r", "--remote", is_flag=True, help="Request an owning-host exit through the recorded remote mirror")
+@click.option(
+    "-t", "--timeout", default=5.0, type=click.FloatRange(min=0), show_default=True, help="Seconds per teardown wait"
+)
+@click.option("-d", "--dry-run", is_flag=True, help="Show the verified exit without writing or signalling")
+@click.option("-g", "--generation", default=None, help="Exit and disable relaunch only if this generation matches")
+def cmd_exit_session(name, remote, timeout, dry_run, generation):
+    import math
+
+    from . import session_exit
+    from . import session_run_state as state
+
+    if not math.isfinite(timeout):
+        raise click.BadParameter("must be finite", param_hint="--timeout")
+    try:
+        mirror = session_exit.remote_mirror(name)
+        if mirror:
+            if generation is not None:
+                raise ValueError("generation-guarded exit requires a local owning-host session")
+            session_exit.request_remote_exit(mirror, timeout=timeout, dry_run=dry_run)
+            _out.emit(
+                Tag.SESSION,
+                "exit",
+                f"{name}: "
+                + ("Would exit on owning host" if dry_run else "exited; owning-host generation acknowledged"),
+            )
+            return
+        if remote:
+            raise ValueError("remote receipts require a named remote mirror; remote exit unresolved")
+        row, targets, self_exit = session_exit.resolve_exit(name)
+        if generation is not None and (not generation or row.get("generation") != generation):
+            raise ValueError("session generation changed; nothing signalled")
+        name = row["name"]
+        if dry_run:
+            _out.emit(Tag.SESSION, "exit", f"Would exit {name}; verified targets: {targets}")
+            return
+        agent = session_exit.ProcessIdentity(**targets["agent"]) if targets.get("agent") else None
+        supervisor = session_exit.ProcessIdentity(**targets["supervisor"]) if targets.get("supervisor") else None
+        tmux = session_exit.TmuxIdentity(**targets["tmux"]) if targets.get("tmux") else None
+        if self_exit:
+            state.request_manual_exit(
+                name,
+                host=row["owning_host"],
+                generation=row["generation"],
+                targets=targets,
+                prevent_relaunch=generation is not None,
+            )
+            _out.emit(Tag.SESSION, "exit", f"{name}: exited in registry; handing teardown to an independent worker")
+            session_exit.detach_cleanup(name, host=row["owning_host"], generation=row["generation"], timeout=timeout)
+            return
+        result = session_exit.exit_session(
+            name,
+            host=row["owning_host"],
+            generation=row["generation"],
+            timeout=timeout,
+            agent=agent,
+            supervisor=supervisor,
+            tmux=tmux,
+            prevent_relaunch=generation is not None,
+        )
+        if not result.complete:
+            detail = (
+                "registry committed; cleanup incomplete"
+                if result.registry_committed
+                else "exit not committed; nothing signalled"
+            )
+            raise click.ClickException(f"{name}: {detail}: {'; '.join(result.errors)}")
+    except (
+        ValueError,
+        OSError,
+        KeyError,
+        TypeError,
+        session_exit.psutil.Error,
+        _session_registry.RegistryError,
+        portalocker.exceptions.LockException,
+    ) as exc:
+        prefix = "cannot verify current session: " if name is None else ""
+        raise click.ClickException(prefix + str(exc)) from exc
+    _out.emit(Tag.SESSION, "exit", f"{name}: exited; verified process cleanup complete")
+
+
+@_cli_group.command("clear-restart-request", help="Clear a fenced restart request after its recorded target has exited")
+@click.argument("request_id")
+@click.option("-r", "--reason", required=True, help="Record why this request is being cleared")
+def cmd_clear_restart_request(request_id, reason):
+    from . import session_restart
+
+    try:
+        session_restart.clear_request(request_id, reason)
+    except session_restart.Refusal as exc:
+        raise click.ClickException(f"{exc.reason}: {exc.detail}") from exc
+    except (OSError, ValueError, session_restart.psutil.Error):
+        raise click.ClickException("request or supervisor log unavailable; request was not cleared") from None
+    _out.emit(Tag.SESSION, "session", f"Cleared restart request {request_id}")
+
+
+@_cli_group.command(
+    "c",
+    **_session_cli.SESSION_COMMAND,
+    help=(
+        "Launch a Claude Code session. A migration to the session's name that this host "
+        "recorded and never finished is finished first, as `ai migrate-session OLD NEW "
+        "--finish -y` would, one recorded verified finished is trusted unless it has accepted kept holds "
+        "(`ai migrate-session -s -a` "
+        "re-checks it), and one recorded finished without verification is finished again when starting its existing slot. If any is "
+        "still partial, the launch is refused: it starts nothing, prints the parts left and the "
+        "--finish command, and exits 1. -P/--allow-partial-migration starts the session anyway. "
+        "When the session is already running, nothing can be finished, so attaching to it warns "
+        "with the parts left and the --finish command to run once it exits.\n\n"
+        "Resume an existing session by name with `ai c TITLE -r`, or `ai c TITLE -R -r` for one "
+        "on the remote host. TITLE is the session's title, ending in a first name "
+        "(myrepo-box-ada), or the index of one started before first names (myrepo-box-2); a first name alone also works. "
+        "Without -r, a NAME that is not an existing title labels a NEW session, and the "
+        "launch says so before it creates anything. The firstmate resumes with `ai c -F -r`.\n\n"
+        "For a throwaway probe or test session, use `ai c -t [NAME]`: nothing treats it as a "
+        "session home, and `ai retire-session TITLE` removes it once it exits."
+    ),
+)
+@_session_cli._session_options
+@_restart_options
+def cmd_c(ctx, **options):
+    # Pure delegation: every option is forwarded by name. Spelling the
+    # parameter list out four times meant a new option had to be threaded
+    # through eight places, and missing one is silent -- click accepts the
+    # option, the wrapper drops it.
+    restart_session = options.pop("restart_session")
+    restart_check = options.pop("restart_check")
+    restart_json = options.pop("restart_json")
+    event_completion = options.pop("event_completion")
+    if restart_session is not None or restart_check is not None or event_completion:
+        _restart_cli(restart_session, restart_check, restart_json, options, event_completion=event_completion)
+    _session_cli._dispatch_session("c", ctx, options)
+
+
+@_cli_group.command(
+    "g",
+    **_session_cli.SESSION_COMMAND,
+    help=(
+        "Launch an Antigravity (agy) session.\n\n"
+        "Interactive sessions run `agy` directly by default so they inherit the full host environment. "
+        "Pass -K/--confined (or set `[agy] confined = true` in config.toml) to wrap Linux interactive "
+        "launches through `agy-run interactive` and the one-shot `/agy-bridge` socket instead.\n\n"
+        "Requires Google account sign-in (`~/.gemini/antigravity-cli/antigravity-oauth-token`) and refuses "
+        "API-billed `modelProvider` settings so launches never fall back to API billing. "
+        "Confirmed sessions bind to their native conversation ID and resume with `--conversation`. "
+        "Recover a stopped slot with no confirmed identity using --start-fresh or --adopt-conversation UUID "
+        "on the host that owns the slot."
+    ),
+)
+@_session_cli._session_options
+@click.option(
+    "-K",
+    "--confined",
+    is_flag=True,
+    help="Wrap Linux interactive agy launches through `agy-run interactive` and `/agy-bridge` (default: off; or set [agy] confined = true)",
+)
+@click.option(
+    "-I",
+    "--skip-permissions",
+    "agy_skip_permissions",
+    type=click.Choice(["on", "off"], case_sensitive=False),
+    default=None,
+    help="Override agy --dangerously-skip-permissions for this launch (default: from machine profile, else on)",
+)
+@click.option(
+    "-M",
+    "--agent-mode",
+    "agy_agent_mode",
+    type=click.Choice(["accept-edits", "auto", "plan", "default"], case_sensitive=False),
+    default=None,
+    help="Override agy --mode for this launch (default clears any configured mode; built-in unlocked default: auto)",
+)
+@click.option(
+    "-C",
+    "--remote-control",
+    "agy_remote_control",
+    type=click.Choice(["on", "off"], case_sensitive=False),
+    default=None,
+    help="Override agy --remote-control for this launch (default: from machine profile, else on)",
+)
+@click.option(
+    "-E",
+    "--effort",
+    "agy_effort",
+    type=click.Choice(["low", "medium", "high", "xhigh", "max", "default"], case_sensitive=False),
+    default=None,
+    help="Override agy --effort for this launch (default clears any configured effort)",
+)
+@click.option(
+    "-L",
+    "--model",
+    "agy_model",
+    default=None,
+    help="Override agy --model for this launch ('default' clears any configured model)",
+)
+@click.option("-f", "--start-fresh", is_flag=True, help="Start a new conversation for this stopped slot")
+@click.option("-J", "--adopt-conversation", metavar="UUID", help="Bind this stopped slot to a verified conversation")
+def cmd_g(ctx, **options):
+    # Pure delegation: every option is forwarded by name. Spelling the
+    # parameter list out four times meant a new option had to be threaded
+    # through eight places, and missing one is silent -- click accepts the
+    # option, the wrapper drops it.
+    _session_cli._dispatch_session("g", ctx, options)
+
+
+@_cli_group.command("p", **_session_cli.SESSION_COMMAND, help="Launch a Pi session")
+@_session_cli._session_options
+def cmd_p(ctx, **options):
+    # Pure delegation: every option is forwarded by name. Spelling the
+    # parameter list out four times meant a new option had to be threaded
+    # through eight places, and missing one is silent -- click accepts the
+    # option, the wrapper drops it.
+    _session_cli._dispatch_session("p", ctx, options)
+
+
+@_cli_group.command(
+    "cx",
+    **_session_cli.SESSION_COMMAND,
+    help=(
+        "Launch a Codex session.\n\n"
+        "For a stopped legacy slot with no identity record, owner-approved recovery is available through "
+        "`python -m ai_cli.codex_session prepare RECORD CWD SESSION false local-tmux --start-fresh SESSION` "
+        "(short form: -F SESSION). RECORD is the slot's absolute "
+        "`<state>/ai-cli-utils/sessions/<SESSION>.codex.json` path, and CWD is its worktree. "
+        "Both SESSION values must be the exact tmux session name. "
+        "Then relaunch from the session's worktree with the slot's original launch flags "
+        "(--is-remote, --project-prefix, --project); for example "
+        "`ai cx --is-remote --project-prefix PREFIX --project PROJECT SESSION -r`. "
+        "Approval creates only a missing record, starts a new thread, preserves old native records, "
+        "and is never saved in the launch recipe. This is an option on the prepare/launch module, "
+        "not on ai cx. Windows launch retains its existing exec-identity refusal."
+    ),
+)
+@_session_cli._session_options
+@click.option(
+    "-y",
+    "--tui",
+    "codex_tui_reason",
+    default="",
+    metavar="REASON",
+    help=(
+        "With --detached: keep Codex's terminal UI, so other clients of the account cannot prompt the session; "
+        "REASON says why and is recorded in the launch log"
+    ),
+)
+def cmd_cx(ctx, **options):
+    # Pure delegation: every option is forwarded by name. Spelling the
+    # parameter list out four times meant a new option had to be threaded
+    # through eight places, and missing one is silent -- click accepts the
+    # option, the wrapper drops it.
+    _session_cli._dispatch_session("cx", ctx, options)
+
+
+@_cli_group.command("upgrade", help="Upgrade a PyPI install (uv tool upgrade); local clone: ai update")
+def cmd_upgrade():
+    _out.emit(Tag.UPDATE, "update", "Upgrading flok-cli...", err=True)
+    uv_bin = shutil.which("uv")
+    if not uv_bin:
+        _out.emit(
+            Tag.UPDATE,
+            "update",
+            "Cannot find 'uv' on PATH — unable to upgrade. Install uv, or add its\n"
+            "directory to PATH, then re-run 'ai upgrade'.",
+            err=True,
+        )
+        sys.exit(1)
+    # Pass the resolved absolute path, not the bare name: on Windows a bare name is
+    # not resolvable by CreateProcess/execvp and raises FileNotFoundError.
+    upgrade_args = [uv_bin, "tool", "upgrade", "flok-cli"]
+    if _self_update._should_use_uv_link_mode_copy(uv_bin):
+        upgrade_args.append("--link-mode=copy")
+    _terminal._exec_handoff(uv_bin, upgrade_args, detach_on_windows=True)
+
+
+@_cli_group.command("list-capabilities", help="Print the optional behaviours this launcher has enabled, one per line")
+def cmd_list_capabilities():
+    """Print one token per enabled optional behaviour, for a deployment's tooling to probe.
+
+    \b
+    transcript-restore  [resume_restore] command is set: it runs before every Claude Code
+                        resume, and a failure stops the resume
+    """
+    if _transcript_restore.configured():
+        _out.raw(Untagged.CAPABILITY, _transcript_restore.CAPABILITY)
+
+
+@_cli_group.command("register", help="Register a repository root and its task prefix")
+@click.option("-p", "--project", required=True, help="Repository path or project directory name")
+@click.option("-x", "--prefix", required=True, help="Task and session prefix")
+@click.option("-t", "--type", "project_type", default="tool", show_default=True, help="Project type")
+def cmd_register(project, prefix, project_type):
+    """Persist one repository-root prefix mapping in config.toml."""
+    try:
+        _config.validate_repo_alias(prefix, *_config.repo_alias_limit())
+        root = _config.register_project(project, prefix, project_type)
+    except _config.ProjectPrefixError as exc:
+        raise click.ClickException(str(exc)) from exc
+    _out.emit(Tag.REGISTER, "register", f"Registered {root} with prefix {prefix}")
+
+
+@_cli_group.command("setup", help="Install direnv, tmux and zsh for sessions; pick this clone's CLAUDE.md")
+def cmd_setup():
+    from .setup import run_setup
+
+    sys.exit(run_setup())
+
+
+@_cli_group.command("doctor", help="Check the native binaries ai-cli-utils needs, installing what it can")
+@click.option("-n", "--dry-run", is_flag=True, help="Report status only; install nothing")
+def cmd_doctor(dry_run):
+    """Report on the native dependencies pip/uv cannot supply, and repair direnv.
+
+    Unlike the launch-time preflight this exits non-zero when something is still
+    unusable: `ai doctor` is where an operator has asked to be told, so a silent
+    pass would defeat the point.
+    """
+    config = _config.load_config()
+    root = Path.cwd()
+
+    # tmux is never *installed* here: `[session] use_tmux = false` and -b/--bare
+    # are both legitimate permanent answers, so its absence is not a defect. A
+    # broken loader path is a different matter — the binary is there and the
+    # operator wants it — so a present-but-unrunnable tmux does get the repair,
+    # which installs nothing and is the same one every launch performs.
+    #
+    # Being on PATH is reported separately from actually running, because a tmux
+    # that resolves and then dies on a missing shared library used to read as
+    # `OK tmux` while no session could start.
+    tmux_note = "optional; -b/--bare and use_tmux=false opt out"
+    tmux_ok = _tmux_setup.tmux_runs()
+    if not tmux_ok and _tmux_setup.tmux_present():
+        repair = _tmux_setup.repair_tmux_loader_path()
+        tmux_ok = repair.repaired
+        if repair.repaired:
+            tmux_note = (
+                f"repaired for this process: {', '.join(repair.missing)} found in "
+                f"{', '.join(repair.added_dirs)}. To fix it for every shell: "
+                f"export {repair.variable}={os.pathsep.join(repair.added_dirs)}"
+            )
+        else:
+            tmux_note = f"on PATH but does not run: {repair.detail}"
+    # zsh IS provisioned here, unlike tmux. The difference is that tmux has two
+    # legitimate permanent answers (-b/--bare, use_tmux=false) so its absence may
+    # be a choice, whereas zsh is simply the interpreter a session prefers and
+    # nobody opts out of it -- they just end up on bash without being told.
+    # `ai doctor` is an explicit command with a terminal, so it is
+    # also a place escalation may be offered; --dry-run declines to install, which
+    # is what makes the reporting side usable on its own.
+    _zsh = _zsh_setup.ensure_zsh(
+        auto_install=not dry_run,
+        quiet=True,
+        allow_root=not dry_run and _native_deps.can_prompt_for_root(),
+    )
+    if _zsh.installed:
+        zsh_note = f"session interpreter ({_zsh.tool}); bash is the fallback"
+    elif dry_run:
+        zsh_note = "not usable; re-run without -n/--dry-run to provision it"
+    else:
+        zsh_note = f"could not be provisioned: {_zsh.detail or 'no reason reported'}"
+
+    # Harness-driven compaction is the one capability a Windows launch loses without
+    # saying so at launch (the launch reports it only under -v), so this is where an
+    # operator finds out. Resolved exactly as a bare launch would resolve it.
+    tmux_hosts = tmux_ok and not _tmux_setup.config_opts_out(config)
+    if tmux_hosts:
+        tmux_detail = "tmux runs here"
+    elif sys.platform == "win32" and not tmux_ok:
+        tmux_detail = _engine_command._WINDOWS_NO_TMUX
+    else:
+        tmux_detail = "tmux does not host sessions here"
+    compact = _compact_transport.resolve(tmux_usable=tmux_hosts, tmux_detail=tmux_detail, config=config)
+    if compact.platform_limited:
+        compact_note = _compact_transport.advisory_message(compact)
+    elif compact.must_refuse:
+        compact_note = f"launches without tmux are refused: {compact.pty_detail}"
+    else:
+        compact_note = f"harness-driven via {compact.detail}"
+
+    for label, present, note in (
+        ("bash", _direnv_setup.bash_available(), "required by direnv to evaluate .envrc"),
+        ("tmux", tmux_ok, tmux_note),
+        ("zsh", _zsh.installed, zsh_note),
+        ("compact", compact.usable, compact_note),
+    ):
+        _out.emit(Tag.DOCTOR, "check", f"  {'OK  ' if present else 'MISS'}  {label:<8} {note}")
+
+    _doctor_advisories.emit()
+
+    # Each agent CLI resolved as a launch from here resolves it: on the PATH of this
+    # directory's direnv environment, through shutil.which (PATHEXT on Windows). A shell's
+    # own lookup can find a program the launch cannot, so that answer proves nothing.
+    from .direnv_exec import loaded_environment
+
+    agent_env, agent_env_failure = dict(os.environ), ""
+    if _direnv_setup.find_envrc(root) is not None and not _direnv_setup.is_bypassed(config):
+        agent_env, agent_env_failure = loaded_environment(root, agent_env)
+    where = "the project environment's PATH" if not agent_env_failure else f"PATH ({agent_env_failure})"
+    agy = (shlex.split(config.get("agy", {}).get("command", "agy")) or ["agy"])[0]
+    for agent in ("claude", "codex", agy, "pi"):
+        found = shutil.which(agent, path=agent_env.get("PATH"))
+        note = found or f"not found on {where}; a launch of this engine cannot start it"
+        _out.emit(Tag.DOCTOR, "check", f"  {'OK  ' if found else 'MISS'}  {agent:<8} {note}")
+
+    if _direnv_setup.is_bypassed(config):
+        _out.emit(
+            Tag.DOCTOR,
+            "check",
+            f"  SKIP  direnv    bypassed via {_direnv_setup.BYPASS_ENV} or [direnv] enabled = false",
+        )
+        return
+
+    envrc = _direnv_setup.find_envrc(root)
+    result = _direnv_setup.ensure_direnv(root, config, auto_install=not dry_run, full=True)
+    if result.installed:
+        _out.emit(Tag.DOCTOR, "check", f"  OK    direnv    {result.detail or result.tool or 'usable'}")
+        return
+    _out.emit(Tag.DOCTOR, "check", f"  MISS  direnv    {envrc} will not load", err=True)
+    raise SystemExit(1)
+
+
+# --- memory group ---
+
+
+_NAME_COMMANDS = (*_RENAME_COMMANDS, *_LAUNCH_LOG_COMMANDS, *_COPIER_COMMANDS)
+_cli_group.add_command(_sessions_group)
+for _name_command in _NAME_COMMANDS:
+    _cli_group.add_command(_name_command)
+
+
+@_cli_group.group("memory", help="Memory-file watchers and helpers")
+def cmd_memory_group():
+    pass
+
+
+@cmd_memory_group.command("watch", help="Run the memory-file watcher daemon")
+def cmd_memory_watch():
+    from .memory import memory_watch
+
+    sys.exit(memory_watch())
+
+
+# --- quota group ---
+
+
+@_cli_group.group("quota", help="Claude weekly-quota tracking and statusline helpers")
+def cmd_quota_group():
+    pass
+
+
+@_cli_group.group("session-reaper", help="Independently managed stale-session reaper")
+def cmd_session_reaper_group():
+    pass
+
+
+@cmd_session_reaper_group.command("start", help="Register the stale-session reaper with Circus")
+def cmd_session_reaper_start():
+    sys.exit(0 if _process_manager._cmd_stale_session_reaper_start() else 1)
+
+
+@cmd_session_reaper_group.command("stop", help="Stop the stale-session reaper")
+def cmd_session_reaper_stop():
+    sys.exit(0 if _process_manager._cmd_stale_session_reaper_stop() else 1)
+
+
+@cmd_session_reaper_group.command("status", help="Show stale-session reaper status")
+def cmd_session_reaper_status():
+    sys.exit(0 if _process_manager._cmd_stale_session_reaper_status() else 1)
+
+
+@cmd_session_reaper_group.command("run", hidden=True)
+def cmd_session_reaper_run():
+    from .stale_session_reaper import run_stale_session_reaper
+
+    sys.exit(run_stale_session_reaper(_config.load_config()))
+
+
+@cmd_quota_group.command("status", help="Print current quota snapshot")
+@click.option("-j", "--json", "as_json", is_flag=True, help="Print Claude and Antigravity quota status as JSON")
+def cmd_quota_status(as_json):
+    from .quota import quota_status
+
+    sys.exit(quota_status(as_json=as_json))
+
+
+@cmd_quota_group.command("history", help="Print quota history")
+def cmd_quota_history():
+    from .quota import quota_history
+
+    sys.exit(quota_history())
+
+
+@cmd_quota_group.command("publish", help="Publish the statusline's current native quota reading to NATS")
+def cmd_quota_publish():
+    from .quota import quota_publish
+
+    sys.exit(quota_publish())
+
+
+@cmd_quota_group.command("statusline-part", help="Emit the quota section of a client statusline")
+@click.option(
+    "-p",
+    "--provider",
+    type=click.Choice(["claude", "agy"]),
+    default="claude",
+    show_default=True,
+    help="Quota provider segment to emit",
+)
+def cmd_quota_statusline_part(provider):
+    from .quota import quota_statusline_part
+
+    sys.exit(quota_statusline_part(provider=provider))
+
+
+@cmd_quota_group.command(
+    "render-statusline",
+    help="Render a single-line TUI statusline from Antigravity stdin JSON and persist quota state",
+)
+def cmd_quota_render_statusline():
+    from .agy_quota import cmd_render_agy_statusline
+
+    sys.exit(cmd_render_agy_statusline())
+
+
+@cmd_quota_group.command("sync", help="Sync quota snapshot from the remote server")
+def cmd_quota_sync():
+    from .quota import quota_sync_from_remote
+
+    sys.exit(quota_sync_from_remote())
+
+
+@cmd_quota_group.command("record", help="Record a single AI-usage event into the quota DB")
+@click.argument("session_id")
+@click.argument("machine_id")
+@click.argument("model")
+@click.argument("total_tokens", type=int)
+@click.argument("cost_usd", type=float, required=False, default=None)
+def cmd_quota_record(session_id, machine_id, model, total_tokens, cost_usd):
+    from .quota import quota_record
+
+    sys.exit(quota_record(session_id, machine_id, model, total_tokens, cost_usd))
+
+
+# --- notifications group ---
+
+
+@_cli_group.group("notifications", help="Notification delivery and history")
+def cmd_notifications_group():
+    pass
+
+
+@cmd_notifications_group.command("list", help="List configured notification channels")
+def cmd_notifications_list():
+    from .notifications import Notifier
+
+    notifier = Notifier()
+    channels = notifier.list_channels()
+    _out.emit(Tag.NOTIFY, "list", f"{'Channel':<10} {'Enabled':<10} {'Credentials'}")
+    _out.emit(Tag.NOTIFY, "list", "-" * 55)
+    for ch in channels:
+        enabled_str = "yes" if ch["enabled"] else "no"
+        creds_str = (
+            ", ".join(f"{k}: {v}" for k, v in ch["credentials"].items())
+            if ch["credentials"]
+            else "(no credentials needed)"
+        )
+        _out.emit(Tag.NOTIFY, "list", f"{ch['name']:<10} {enabled_str:<10} {creds_str}")
+    sys.exit(0)
+
+
+@cmd_notifications_group.command("send", help="Send a notification through the configured channels")
+@click.option("-t", "--title", required=True, help="Notification title")
+@click.option("-b", "--body", required=True, help="Notification body")
+@click.option("-u", "--url", default=None, help="Link opened on click (Windows) or appended to the body")
+@click.option(
+    "-p",
+    "--priority",
+    type=click.Choice(["urgent", "high", "default", "low"]),
+    default="default",
+    show_default=True,
+    help="Notification priority",
+)
+@click.option(
+    "-c",
+    "--channel",
+    "channels",
+    type=click.Choice(["discord", "os"]),
+    multiple=True,
+    help="Only attempt this channel (repeatable); the OS fallback still fires when every channel fails",
+)
+@click.option("-S", "--source", default=None, help="Source recorded in the notification log (e.g. nightly-job)")
+@click.option(
+    "-f",
+    "--feature",
+    default="general",
+    show_default=True,
+    help="Feature class passed to a configured [notifications] command as {feature}",
+)
+def cmd_notifications_send(title, body, url, priority, channels, source, feature):
+    from .notifications import Notifier
+
+    results = Notifier().send(
+        title, body, priority=priority, channels=list(channels) or None, source=source or "", url=url, feature=feature
+    )
+    if not results:
+        _out.error(Tag.NOTIFY, "notify", "no channel was attempted: none is configured and os_fallback is off")
+        sys.exit(1)
+    for r in results:
+        if not r.success:
+            _out.error(Tag.NOTIFY, "notify", f"{r.channel} failed: {r.error or 'unknown error'}")
+        elif r.error:
+            _out.warning(Tag.NOTIFY, "notify", f"{r.channel} sent: {r.error}")
+        else:
+            _out.emit(Tag.NOTIFY, "notify", f"{r.channel} sent")
+    sys.exit(0 if any(r.success for r in results) else 1)
+
+
+@cmd_notifications_group.command("log", help="Show notification history")
+@click.option("-n", "--last", default=10, show_default=True, help="Show last N notifications")
+@click.option("-s", "--since", default=None, help="Since DATETIME or relative (2h, 30m, 1d, yesterday)")
+@click.option("-f", "--from", "from_date", default=None, help="Start of date range (inclusive)")
+@click.option("-t", "--to", "to_date", default=None, help="End of date range (inclusive)")
+@click.option("-S", "--source", default=None, help="Filter by source (e.g. quota-watch)")
+@click.option("-F", "--failed", is_flag=True, help="Show only notifications with at least one failed channel")
+def cmd_notifications_log(last, since, from_date, to_date, source, failed):
+    from .quota_db import query_notification_log
+
+    rows = query_notification_log(
+        last=last,
+        since=since,
+        from_date=from_date,
+        to_date=to_date,
+        source=source,
+        failed_only=failed,
+    )
+    if not rows:
+        _out.emit(Tag.NOTIFY, "list", "No notifications found.")
+        sys.exit(0)
+    _out.emit(Tag.NOTIFY, "list", f"{'Time':<22} {'Source':<14} {'Title':<36} {'Channels'}")
+    _out.emit(Tag.NOTIFY, "list", "-" * 90)
+    for row in rows:
+        time_str = row["fired_at"][:19].replace("T", " ")
+        succeeded = row.get("channels_succeeded", [])
+        channels_str = " ".join(f"{ch}✓" if ch in succeeded else f"{ch}✗" for ch in row.get("channels_attempted", []))
+        title_val = row["title"]
+        title_trunc = title_val[:33] + "..." if len(title_val) > 36 else title_val
+        line = f"{time_str:<22} {row.get('source', ''):<14} {title_trunc:<36} {channels_str}"
+        if row.get("url"):
+            line = f"{line}  {row['url']}"
+        _out.emit(Tag.NOTIFY, "list", line)
+    sys.exit(0)
+
+
+# --- telemetry group ---
+
+
+@_cli_group.group("telemetry", help="Telemetry writer daemon")
+def cmd_telemetry_group():
+    pass
+
+
+@cmd_telemetry_group.command("writer", help="Run the telemetry writer daemon")
+def cmd_telemetry_writer():
+    from .telemetry import telemetry_writer
+
+    sys.exit(telemetry_writer())
+
+
+# --- cc-usage, copier-update, layout, color ---
+
+
+@_cli_group.group("cc-usage", help="Claude Code CLI per-call token usage")
+def cmd_cc_usage_group():
+    pass
+
+
+@cmd_cc_usage_group.command("push", help="Scan JSONL session files and push new events")
+@click.option("-d", "--dry-run", is_flag=True, help="Parse but do not push")
+def cmd_cc_usage_push(dry_run):
+    from .cc_usage import EX_CONFIG, EX_TEMPFAIL, scan_and_push
+
+    config = _config.load_config()
+    result = scan_and_push(config=config, dry_run=dry_run)
+    if result.error:
+        _out.error(Tag.USAGE, "push", f"{result.error}")
+        if result.error_kind == "config":
+            sys.exit(EX_CONFIG)
+        if result.error_kind == "transient":
+            sys.exit(EX_TEMPFAIL)
+        sys.exit(1)
+    if dry_run:
+        _out.emit(
+            Tag.USAGE,
+            "push",
+            f"Dry run: {result.new_events} new events across {result.scanned_sessions} sessions (not pushed)",
+        )
+    else:
+        _out.emit(
+            Tag.USAGE,
+            "push",
+            f"Pushed {result.inserted} new events, {result.skipped} skipped "
+            f"({result.scanned_sessions} sessions scanned)",
+        )
+    sys.exit(0)
+
+
+@cmd_cc_usage_group.command("status", help="Print cc-usage cursor summary")
+def cmd_cc_usage_status():
+    from .cc_usage import get_cursor_summary
+
+    summary = get_cursor_summary()
+    _out.emit(Tag.USAGE, "status", f"Sessions tracked: {summary['sessions_tracked']}")
+    _out.emit(Tag.USAGE, "status", f"Last push:        {summary['last_push'] or 'never'}")
+    sys.exit(0)
+
+
+@_cli_group.command("copier-update", help="Propagate project-template changes to downstream projects")
+@click.option("-d", "--dry-run", is_flag=True, help="Show diffs without applying")
+@click.option("-p", "--project", default=None, help="Only update the given project")
+@click.option(
+    "-i",
+    "--inspect-output",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    metavar="PATH",
+    help="Write isolated, no-push delivered content as JSON to PATH",
+)
+@click.option(
+    "-n",
+    "--no-isolate",
+    is_flag=True,
+    help="Run copier directly in each repo's main tree (legacy; unsafe while sessions are active)",
+)
+@click.option(
+    "-N",
+    "--no-push",
+    is_flag=True,
+    help="Isolated mode: commit in the temp worktree but do not push HEAD:main",
+)
+def cmd_copier_update(dry_run, project, inspect_output, no_isolate, no_push):
+    from .copier_update import CopierUpdateInspection, run_copier_update, write_copier_update_inspection
+
+    if inspect_output is not None:
+        if no_isolate:
+            raise click.UsageError("--inspect-output requires isolated mode; do not use --no-isolate.")
+        if not no_push:
+            raise click.UsageError("--inspect-output requires --no-push.")
+        if dry_run:
+            raise click.UsageError("--inspect-output cannot be used with --dry-run.")
+
+        result = run_copier_update(
+            dry_run=dry_run,
+            project_filter=project,
+            isolate=True,
+            push=False,
+            inspect=True,
+        )
+        assert isinstance(result, CopierUpdateInspection)
+        write_copier_update_inspection(result, inspect_output)
+        sys.exit(result.exit_code)
+
+    exit_code = run_copier_update(
+        dry_run=dry_run,
+        project_filter=project,
+        isolate=not no_isolate,
+        push=not no_push,
+    )
+    # inspect=False (default), so return type is int
+    sys.exit(cast(int, exit_code))
+
+
+@_cli_group.command("pr-sweep", help="List open organization PRs past an age and route each to its repo's owner")
+@click.option("-o", "--owner", default="sergeiware", show_default=True, help="GitHub organization to sweep")
+@click.option("-a", "--min-age-hours", default=24, show_default=True, type=int, help="Only PRs open at least this long")
+@click.option(
+    "-t",
+    "--alert-target",
+    envvar="AI_PR_SWEEP_ALERT_TARGET",
+    default=None,
+    help="Session (name@host) told about PRs no session owns; without one they are only printed",
+)
+@click.option("-n", "--no-notify", is_flag=True, help="Print the sweep and send nothing")
+def cmd_pr_sweep(owner, min_age_hours, alert_target, no_notify):
+    from .pr_sweep import run_sweep
+
+    sys.exit(run_sweep(owner=owner, min_age_hours=min_age_hours, alert_target=alert_target, send_notices=not no_notify))
+
+
+class _LayoutGroup(HelpGroup):
+    """``ai layout NAME`` applies the layout NAME unless NAME is one of the group's commands."""
+
+    _PUBLIC_COMMANDS = frozenset({"list", "profiles", "validate"})
+
+    def resolve_command(self, ctx, args):
+        if args and args[0] not in self._PUBLIC_COMMANDS and not args[0].startswith("-"):
+            return "_apply", self.commands["_apply"], args
+        return super().resolve_command(ctx, args)
+
+
+@_cli_group.group(
+    "layout",
+    cls=_LayoutGroup,
+    subcommand_metavar="NAME | COMMAND [ARGS]...",
+    help="Apply an iTerm2 pane layout. `ai layout NAME` applies the layout file NAME "
+    "(requires the optional `iterm2` Python package); "
+    "the commands below list, validate or regenerate profiles for a layout instead.",
+)
+def cmd_layout():
+    pass
+
+
+def _run_layout(args: list[str]) -> None:
+    from .layout import run_layout_command
+
+    sys.exit(run_layout_command(args))
+
+
+@cmd_layout.command("_apply", hidden=True)
+@click.argument("name")
+def cmd_layout_apply(name):
+    _run_layout([name])
+
+
+@cmd_layout.command("list", help="List the available layout files")
+def cmd_layout_list():
+    _run_layout(["list"])
+
+
+@cmd_layout.command("validate", help="Check a layout file against the layout schema without applying it")
+@click.argument("name")
+def cmd_layout_validate(name):
+    _run_layout(["validate", name])
+
+
+@cmd_layout.command("profiles", help="Regenerate a layout's iTerm2 Dynamic Profiles without relaunching it")
+@click.argument("name")
+def cmd_layout_profiles(name):
+    _run_layout(["profiles", name])
+
+
+@_cli_group.group("iterm2", help="iTerm2 session tracking")
+def cmd_iterm2_group():
+    pass
+
+
+def _describe_session_record(record: dict) -> str:
+    position = record.get("iterm2")
+    where = (
+        f"window {position['window']} tab {position['tab']} pane {position['pane']}"
+        if isinstance(position, dict)
+        else "not in iTerm2"
+    )
+    remote = record.get("remote")
+    host = f" on {remote.get('alias') or 'default remote'}" if isinstance(remote, dict) else ""
+    ended = "  ended" if record.get("ended_at") else ""
+    return f"{record.get('name')}  {record.get('kind')}{host}  {where}  refreshed {record.get('refreshed_at')}{ended}"
+
+
+def _parse_claude_launch_args(args: list[str]) -> dict:
+    """Parse ``ai c`` arguments with ``ai c``'s own option parser; ValueError when they do not parse."""
+    # --help is eager: parsing it prints the help and ends the parse, and no launcher runs with it.
+    if any(arg in ("-h", "--help") for arg in args):
+        raise ValueError("it asks for --help")
+    try:
+        # Not resilient: a launcher argv the real parser rejects (``-p`` with no value)
+        # must surface as unparseable rather than parse as if the option were absent.
+        ctx = cmd_c.make_context("c", list(args))
+    except click.ClickException as exc:
+        raise ValueError(exc.format_message()) from exc
+    return {**ctx.params, "extra_args": list(ctx.args)}
+
+
+def _describe_adopt_line(line: "_session_registry.AdoptLine", dry_run: bool) -> str:
+    if line.verdict == "skipped":
+        return f"skipped {line.label} ({line.reason})"
+    record = line.record or {}
+    verb = "would adopt" if dry_run and line.verdict == "adopted" else line.verdict
+    position = record.get("iterm2")
+    where = _iterm2_restore._where(position) if isinstance(position, dict) else "no iTerm2 position"
+    remote = record.get("remote")
+    kind = f"remote on {remote.get('alias') or 'default remote'}" if isinstance(remote, dict) else "local"
+    pid = f"  pid {record['launcher_pid']}" if record.get("launcher_pid") else ""
+    note = f"  ({line.note})" if line.note else ""
+    relaunch = shlex.join(str(part) for part in record.get("relaunch_argv") or [])
+    return f"{verb} {line.label}  {kind}{pid}  {where}  relaunch: {relaunch}{note}"
+
+
+def _adopt_sessions(dry_run: bool) -> None:
+    try:
+        outcome = _session_registry.adopt(
+            parse_launch=_parse_claude_launch_args, remote_config=_config.load_config(), dry_run=dry_run
+        )
+    except _session_registry.AdoptRefused as exc:
+        raise click.ClickException(f"adopt refused: {exc}") from exc
+    except (_iterm2.PersistenceConfigError, _session_registry.RegistryError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    for note in outcome.notes:
+        _out.emit(Tag.SESSIONS, "adopt", note)
+    for line in outcome.lines:
+        _out.emit(Tag.SESSIONS, "adopt", _describe_adopt_line(line, dry_run))
+    adopted = outcome.count("adopted")
+    counts = (
+        f"{adopted} to adopt" if dry_run else f"{adopted} adopted",
+        f"{outcome.count('already recorded')} already recorded",
+        f"{outcome.count('skipped')} skipped",
+    )
+    _out.emit(Tag.SESSIONS, "adopt", ", ".join(counts) + (" (dry run: registry not written)" if dry_run else ""))
+
+
+def _record_session_exit(name: str | None, cause: str | None, evidence: str | None, *, combined: bool) -> None:
+    if name is None:
+        raise click.UsageError("-c/--cause and -e/--evidence require -x/--record-exit")
+    if cause is None:
+        raise click.UsageError("-x/--record-exit requires -c/--cause")
+    if combined:
+        raise click.UsageError("-x/--record-exit cannot be combined with --prune, --refresh, --json or --adopt")
+    try:
+        parsed = json.loads(evidence) if evidence is not None else {}
+    except json.JSONDecodeError as exc:
+        raise click.UsageError(f"-e/--evidence is not valid JSON ({exc.msg})") from exc
+    if not isinstance(parsed, dict):
+        raise click.UsageError("-e/--evidence must be a JSON object")
+    try:
+        marked = _session_registry.record_exit(name, cause=cause, evidence=parsed)
+    except (_session_registry.RegistryError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if not marked:
+        raise click.ClickException(f"no recorded session named {name} in {_session_registry.registry_path()}")
+    for record in marked:
+        _out.emit(Tag.SESSIONS, "exit", f"{record.get('name')}: exit recorded (cause={cause})")
+
+
+@cmd_iterm2_group.command("sessions", help="List the sessions recorded for iTerm2 restore; prune or refresh them")
+@click.option("-p", "--prune", is_flag=True, help="Remove records whose session is proved gone")
+@click.option(
+    "-P",
+    "--probe-remote",
+    is_flag=True,
+    help="With --prune, ask each remote host over ssh whether its tmux session still exists",
+)
+@click.option("-r", "--refresh", is_flag=True, help="Recompute each record's iTerm2 window/tab/pane (macOS)")
+@click.option("-j", "--json", "as_json", is_flag=True, help="Print the registry as JSON (status lines go to stderr)")
+@click.option(
+    "-a",
+    "--adopt",
+    is_flag=True,
+    help="Record live ai c sessions (local tmux, remote ai c -R launchers) that have no record yet",
+)
+@click.option("-d", "--dry-run", is_flag=True, help="With --adopt, print what would be adopted and write nothing")
+@click.option(
+    "-x",
+    "--record-exit",
+    "record_exit",
+    default=None,
+    metavar="NAME",
+    help="Record why the session NAME (or record id) ended; needs --cause",
+)
+@click.option(
+    "-c",
+    "--cause",
+    type=click.Choice(_session_registry.EXIT_CAUSES),
+    default=None,
+    help="With --record-exit, the exit cause",
+)
+@click.option(
+    "-e",
+    "--evidence",
+    default=None,
+    metavar="JSON",
+    help="With --record-exit, a JSON object stored as the exit's evidence",
+)
+def cmd_iterm2_sessions(prune, probe_remote, refresh, as_json, adopt, dry_run, record_exit, cause, evidence):
+    if probe_remote and not prune:
+        raise click.UsageError("-P/--probe-remote requires -p/--prune")
+    if dry_run and not adopt:
+        raise click.UsageError("-d/--dry-run requires -a/--adopt")
+    if record_exit is not None or cause is not None or evidence is not None:
+        _record_session_exit(record_exit, cause, evidence, combined=prune or refresh or as_json or adopt)
+        return
+    if adopt:
+        if prune or refresh or as_json:
+            raise click.UsageError("-a/--adopt cannot be combined with --prune, --refresh or --json")
+        _adopt_sessions(dry_run)
+        return
+    try:
+        if prune:
+            removed = _session_registry.prune(
+                probe_remote=probe_remote, remote_config=_config.load_config() if probe_remote else None
+            )
+            for record, reason in removed:
+                _out.emit(Tag.SESSIONS, "prune", f"removed {record.get('name')} ({reason})", err=as_json)
+            if not removed:
+                _out.emit(Tag.SESSIONS, "prune", "nothing to prune", err=as_json)
+        if refresh:
+            _out.emit(Tag.SESSIONS, "refresh", _session_registry.refresh().summary(), err=as_json)
+        doc = _session_registry.load_registry()
+    except (_session_registry.RegistryError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if as_json:
+        _out.raw(Untagged.JSON, json.dumps(doc, indent=2))
+        return
+    if not doc["sessions"]:
+        _out.emit(Tag.SESSIONS, "list", "no sessions recorded")
+    for record in doc["sessions"]:
+        _out.emit(Tag.SESSIONS, "list", _describe_session_record(record))
+
+
+@cmd_iterm2_group.command("restore", help="Re-attach the recorded sessions in iTerm2 (macOS)")
+@click.option(
+    "-s",
+    "--startup",
+    is_flag=True,
+    help="Run as iTerm2's startup hook: honour on_startup, open the arrangement only if no session survived, never ask",
+)
+@click.option("-d", "--dry-run", is_flag=True, help="Print the plan; change neither iTerm2 nor the registry")
+@click.option("-o", "--only", type=click.Choice(["local", "remote"]), default=None, help="Restore one kind only")
+@click.option(
+    "-a", "--arrangement", default=None, metavar="NAME", help="Saved arrangement to open instead of default_arrangement"
+)
+def cmd_iterm2_restore(startup, dry_run, only, arrangement):
+    try:
+        code = _iterm2_restore.restore(
+            startup=startup,
+            dry_run=dry_run,
+            only=only,
+            arrangement=arrangement,
+            echo=lambda line: _out.emit(Tag.RESTORE, "restore", line),
+            ask=lambda question: _out.confirm(Tag.RESTORE, "restore", question),
+        )
+    except (_iterm2.PersistenceConfigError, _session_registry.RegistryError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    sys.exit(code)
+
+
+@_cli_group.command("color", help="Reassign iTerm2 color for the current ai session")
+@click.argument("color_arg")
+def cmd_color(color_arg):
+    _do_color(color_arg)
+
+
+@_cli_group.command(
+    "migrate-transcript",
+    help="Move a Claude Code session transcript from one project root to another, such as from a repo root to its worktree",
+)
+@click.argument("dest", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("-t", "--title", default="", help="Select the source session by its customTitle (session name)")
+@click.option("-u", "--uuid", "session_id", default="", help="Select the source session by UUID (transcript filename)")
+@click.option(
+    "-s",
+    "--source",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Source project root the session ran in (default: current directory)",
+)
+@click.option("-k", "--keep-source", is_flag=True, help="Copy instead of move — leave the source transcript in place")
+@click.option("-p", "--preserve-cwd", is_flag=True, help="Do not rewrite recorded cwd fields to the destination root")
+@click.option("-d", "--dry-run", is_flag=True, help="Show what would happen without writing anything")
+@click.option("-f", "--force", is_flag=True, help="Overwrite an existing destination transcript")
+def cmd_migrate_transcript(dest, title, session_id, source, keep_source, preserve_cwd, dry_run, force):
+    """Migrate a CC session so ``ai c <n>`` in DEST resumes it.
+
+    Typical use: a session was launched at the repo root (``claude --name
+    myproject-2``) instead of through ``ai c 2``, so its transcript lives in
+    the repo root's ~/.claude/projects directory where the worktree launch
+    cannot see it. From the repo root, run:
+
+        ai migrate-transcript .worktrees/myproject-2 --title myproject-2
+
+    then ``ai c 2`` resumes the migrated conversation.
+    """
+    from .cc_migrate import migrate_session
+
+    source_root = (source or Path.cwd()).resolve()
+    try:
+        result = migrate_session(
+            source_root,
+            dest.resolve(),
+            title=title or None,
+            session_id=session_id or None,
+            keep_source=keep_source,
+            preserve_cwd=preserve_cwd,
+            dry_run=dry_run,
+            force=force,
+        )
+    except ValueError as exc:
+        _out.error(Tag.MIGRATE, "migrate", f"{exc}")
+        sys.exit(1)
+
+    verb = "Would migrate" if result.dry_run else ("Copied" if not result.moved else "Migrated")
+    _out.emit(Tag.MIGRATE, "migrate", f"{verb} {result.source_jsonl}")
+    _out.emit(Tag.MIGRATE, "migrate", f"  -> {result.dest_jsonl}")
+    _out.emit(Tag.MIGRATE, "migrate", f"  {result.lines} lines, {result.rewritten} cwd rewrites")
+    if result.sidecar_moved is not None:
+        _out.emit(Tag.MIGRATE, "migrate", f"  sidecar dir -> {result.sidecar_moved}")
+    for warning in result.warnings:
+        _out.emit(Tag.MIGRATE, "migrate", f"  warning: {warning}", err=True)
+    sys.exit(0)
+
+
+@_cli_group.command(
+    "adopt-session",
+    help=(
+        "Register a session started outside `ai` for managed resume.\n\n"
+        "Antigravity adoption is explicit and owner-approved. Select `-e agy` with a conversation UUID, "
+        "an agy PID or a tmux session name, and stop the conversation before applying the plan.\n\n"
+        "For clients with an unmanaged-session adapter, use `ai adopt-session SELECTOR -e CLIENT "
+        "-r REPO -m FIRST_NAME -n` from any directory. Remove -n to apply the plan.\n\n"
+        "For a stopped Claude Code session from any directory, use `ai adopt-session NAME_OR_UUID "
+        "-e claude -r REPO -m FIRST_NAME -n`. Remove -n to apply, then run `ai c FIRST_NAME -r` "
+        "in the target repo. Use -s to narrow the search to its original workspace.\n\n"
+        "For Codex CLI, desktop or app-server sessions, quit Codex and use -e cx with the "
+        "exact thread ID or a unique name. Resume in the target repo with `ai cx FIRST_NAME -r`.\n\n"
+        "For a stopped Antigravity conversation, use its UUID as SELECTOR with -e agy, "
+        "then resume with `ai g FIRST_NAME -r`.\n\n"
+        "For Pi (-e pi), exit the session and pass its ID, exact title or JSONL path as SELECTOR. "
+        "Resume with `ai p FIRST_NAME -r` from the target repo.\n\n"
+        "\b\nTo rename a session already in an `ai` slot, use `ai migrate-session`."
+    ),
+)
+@click.argument("name", required=False, default="")
+@click.option(
+    "-s",
+    "--source",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Workspace the session ran in (legacy Claude Code default: the repo root)",
+)
+@click.option(
+    "-r",
+    "--repo",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Repo root that owns .worktrees/ (required with an unmanaged-session adapter)",
+)
+@click.option(
+    "-c",
+    "--on-collision",
+    type=click.Choice(["gate", "retitle"]),
+    default="gate",
+    help="Duplicate-title handling: gate (stop for a human) or retitle (apply a human-supplied title)",
+)
+@click.option("-T", "--new-title", default="", help="With -c retitle: the confirmed new title")
+@click.option("-I", "--new-index", type=int, default=None, help="With -c retitle: the confirmed new index")
+@click.option("-N", "--task-namespace", default="", help="Source CC task namespace (default: derived from the UUID)")
+@click.option(
+    "-t",
+    "--transcript",
+    type=click.Path(dir_okay=False, exists=True, path_type=Path),
+    default=None,
+    help="Adopt this transcript file, for a session whose source directory no longer exists",
+)
+@click.option("-a", "--all", "adopt_every", is_flag=True, help="Bulk mode: adopt every titled session in the source")
+@click.option("-n", "--dry-run", is_flag=True, help="Show what would happen without writing anything")
+@click.option("-y", "--yes", is_flag=True, help="Skip the confirmation prompt (never covers a title collision)")
+@click.option(
+    "-m", "--name", "human_name", default="", help="Adopt into a slot named with this first name, reserved first"
+)
+@click.option(
+    "-e", "--engine", default="claude", help="Session client (claude, agy, pi, or an installed adoption adapter)"
+)
+@click.option("-u", "--conversation", help="Exact Antigravity conversation UUID")
+@click.option("-P", "--pid", type=click.IntRange(min=1), help="Discover the Antigravity conversation from an agy PID")
+@click.option("-M", "--tmux-session", help="Discover the Antigravity conversation from a tmux session")
+@click.option("-R", "--paired-host", is_flag=True, help="Adopt on the paired host for a g-r- tmux slot")
+@click.option("-S", "--stopped", is_flag=True, help="Confirm Antigravity has stopped when liveness cannot be checked")
+@click.option(
+    "-l", "--slug-approval", default="", metavar="TASK", help="As in `ai c`: the task that approves a slug in the title"
+)
+def cmd_adopt_session(
+    name,
+    source,
+    repo,
+    on_collision,
+    new_title,
+    new_index,
+    task_namespace,
+    transcript,
+    adopt_every,
+    dry_run,
+    yes,
+    human_name,
+    engine,
+    conversation,
+    pid,
+    tmux_session,
+    paired_host,
+    stopped,
+    slug_approval,
+):
+    """Adopt a session's transcript, tasks, memory and worktree in one pass.
+
+    A session started as a plain ``claude`` in a repo root is invisible to
+    ``ai c <n>``, which scans the *worktree's* project directory by title. This
+    command moves everything that is keyed by the project slug into the pinned
+    slot and then verifies that ``ai c`` really does resolve the result.
+
+    Use this for a session started outside ``ai``; to rename a session already
+    registered in an ``ai`` slot, use ``ai migrate-session``.
+    """
+    from .adopt_migrate import ADAPTERS
+    from .cc_migrate import find_transcript
+    from .session_adopt import AdoptionError, TitleCollision, adopt_all, adopt_session, split_ai_name
+
+    legacy_claude_options = (
+        transcript,
+        adopt_every,
+        on_collision != "gate",
+        new_title,
+        new_index is not None,
+        task_namespace,
+    )
+    if engine == "agy" and not human_name:
+        if adopt_every or transcript is not None or on_collision != "gate" or new_title or new_index is not None:
+            raise click.UsageError("Claude Code transcript, bulk and retitle options require -e claude")
+        if task_namespace:
+            raise click.UsageError("Claude Code task namespace and retitle options require -e claude")
+        _session_migrate_cli._adopt_agy(
+            name, repo, source, conversation, pid, tmux_session, paired_host, stopped, dry_run, yes, slug_approval
+        )
+        return
+    named_claude = engine == "claude" and repo is not None and human_name and not any(legacy_claude_options)
+    if named_claude or (engine != "claude" and (engine in ADAPTERS or engine != "agy")):
+        if any((*legacy_claude_options, conversation, pid, tmux_session, paired_host, stopped)):
+            raise click.UsageError("Adapter adoption takes SELECTOR, --repo, --name and optional --source")
+        _session_migrate_cli._adopt_unmanaged(Tag.ADOPT, engine, name, repo, human_name, source, dry_run, yes)
+        return
+    if conversation is not None or pid is not None or tmux_session is not None or paired_host or stopped:
+        raise click.UsageError("Antigravity adoption options require -e agy")
+
+    repo_root = (repo or _session.detect_repo_root() or Path.cwd()).resolve()
+
+    # -t names the transcript's project directory outright, and -s names the root that
+    # directory is derived from: two answers to one question, so both at once is refused
+    # rather than one silently winning.
+    if transcript is not None and source is not None:
+        _out.error(Tag.ADOPT, "adopt", "-t/--transcript and -s/--source both name the session's source; pass one")
+        sys.exit(1)
+    if transcript is not None and adopt_every:
+        _out.error(Tag.ADOPT, "adopt", "-t/--transcript adopts one session; it cannot be combined with -a/--all")
+        sys.exit(1)
+
+    if adopt_every:
+        outcomes = adopt_all(repo_root, source_root=source, dry_run=dry_run)
+        if not outcomes:
+            _out.emit(Tag.ADOPT, "adopt", "No titled sessions found — nothing to adopt.")
+            sys.exit(0)
+        failures = 0
+        for title, outcome in outcomes:
+            if isinstance(outcome, TitleCollision):
+                failures += 1
+                _session_migrate_cli._print_collision(outcome)
+                _out.emit(Tag.ADOPT, "adopt", f"Paused on {title} — continuing with the rest.", err=True)
+            elif isinstance(outcome, AdoptionError):
+                failures += 1
+                _out.emit(Tag.ADOPT, "adopt", f"Skipped {title}: {outcome}", err=True)
+            else:
+                _session_migrate_cli._print_adoption(outcome)
+        _out.emit(Tag.ADOPT, "adopt", f"\n{len(outcomes) - failures} adopted, {failures} skipped.")
+        sys.exit(1 if failures else 0)
+
+    if not name:
+        _out.error(Tag.ADOPT, "adopt", "NAME is required (or use -a/--all)")
+        sys.exit(1)
+
+    reserve_human = None
+    if human_name:
+        if new_title or new_index is not None:
+            _out.error(Tag.ADOPT, "adopt", "-m/--name sets the new title; it cannot be combined with -T or -I")
+            sys.exit(1)
+        new_title, reserve_human = _session_migrate_cli._adoption_title(repo_root, name, human_name.lower())
+        on_collision = "retitle"
+
+    if new_index is not None and not new_title:
+        split = split_ai_name(name)
+        if not split:
+            _out.error(Tag.ADOPT, "adopt", f"cannot derive a prefix from {name!r} — pass -T/--new-title instead")
+            sys.exit(1)
+        new_title = f"{split[0]}-{new_index}"
+
+    if on_collision == "retitle" and not new_title:
+        _out.error(
+            Tag.ADOPT,
+            "adopt",
+            "-c/--on-collision retitle needs the human-confirmed title (-T/--new-title) "
+            "or index (-I/--new-index). Run without -c first to see the candidates and the "
+            "proposed free index.",
+        )
+        sys.exit(1)
+
+    if new_title:
+        _session_migrate_cli._require_slug_approval(repo_root, name, new_title, slug_approval, dry_run=dry_run)
+    if transcript is not None:
+        transcript = transcript.resolve()
+        # Adoption finds a transcript by title, so make sure that lookup picks this file:
+        # a title the file does not carry, or a sibling that wins the lookup, would
+        # adopt something other than what was named.
+        found = find_transcript(transcript.parent, title=name)
+        if found is None or found.resolve() != transcript:
+            _out.error(
+                Tag.ADOPT,
+                "adopt",
+                f"{transcript} is not the session titled {name!r} in its directory"
+                + (f" (that title resolves to {found})" if found is not None else ""),
+            )
+            sys.exit(1)
+
+    def _run(preview: bool):
+        return adopt_session(
+            repo_root,
+            name,
+            source_root=source,
+            source_project_dir=transcript.parent if transcript is not None else None,
+            task_namespace=task_namespace or None,
+            new_title=new_title or None,
+            on_collision=on_collision,
+            dry_run=preview,
+        )
+
+    # Every refusal — collision, live session, insufficient space — is raised by
+    # the dry run too, so preflighting here means the human is never prompted to
+    # confirm an adoption that was going to be rejected anyway, and a collision
+    # is reported before a `-y`-less prompt can obscure it.
+    try:
+        result = _run(True)
+        if not dry_run:
+            if not yes and not result.already_adopted:
+                _session_migrate_cli._print_adoption(result)
+                if not _out.confirm(Tag.ADOPT, "adopt", f"Adopt {name} into {result.dest_root}?"):
+                    _out.emit(Tag.ADOPT, "adopt", "Aborted.", err=True)
+                    sys.exit(1)
+            release = reserve_human() if reserve_human else None
+            try:
+                result = _run(False)
+            except BaseException:
+                if release is not None:
+                    release()
+                raise
+    except TitleCollision as exc:
+        _session_migrate_cli._print_collision(exc)
+        sys.exit(1)
+    except (AdoptionError, ValueError) as exc:
+        _out.error(Tag.ADOPT, "adopt", f"{exc}")
+        sys.exit(1)
+
+    _session_migrate_cli._print_adoption(result)
+    for warning in result.warnings:
+        _out.emit(Tag.ADOPT, "adopt", f"  warning: {warning}", err=True)
+    sys.exit(1 if result.incomplete or any("FAILED" in w for w in result.warnings) else 0)
+
+
+@_cli_group.command(
+    "migrate-session",
+    help=_MIGRATE_SESSION_HELP,
+)
+@click.argument("old", required=False, default="")
+@click.argument("new", required=False, default="")
+@click.option(
+    "-r",
+    "--repo",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Repo root that owns .worktrees/ (default: detected from the current directory)",
+)
+@click.option("-n", "--dry-run", is_flag=True, help="Print every planned move without writing anything")
+@click.option("-y", "--yes", is_flag=True, help="Skip the confirmation prompt")
+@click.option(
+    "-f",
+    "--finish",
+    is_flag=True,
+    help=(
+        "The slot already moved to NEW: carry or clean up every leftover still named OLD, hooks included; "
+        "with -n/--dry-run it plans even while a session is live and names it. While NEW runs it does every "
+        "step except those writing NEW's open transcript and task files, which it defers and names; a "
+        "running OLD refuses it"
+    ),
+)
+@click.option(
+    "-k",
+    "--accept-kept-hold",
+    multiple=True,
+    metavar="SLOT",
+    help=(
+        "With --finish: acknowledge a collision between two registered agent worktrees and keep both. "
+        "Records their paths, HEADs and container entries; changes require fresh acknowledgement. "
+        "Repeat for multiple slots or use the old worktree path if a name is ambiguous."
+    ),
+)
+@click.option(
+    "-b",
+    "--beads-only",
+    is_flag=True,
+    help="Only re-key the Beads issues still on OLD, for a migration this host records; NEW may be running",
+)
+@click.option(
+    "-t",
+    "--to-name",
+    "to_name",
+    is_flag=False,
+    flag_value="",
+    default=None,
+    help="Reserve a first name (this one, or the shortest free one) and migrate OLD to it",
+)
+@click.option(
+    "-s",
+    "--status",
+    is_flag=True,
+    help="List unverified migrations and those with accepted kept holds as complete or partial, read-only",
+)
+@click.option("-R", "--remote", is_flag=True, help="With -s/--status: run it on the default remote machine")
+@click.option(
+    "-a",
+    "--all",
+    "sweep",
+    is_flag=True,
+    help=(
+        "With -T/--to-names: every index-named session here; with -s/--status: every recorded migration; "
+        "with -f/--finish: finish every stopped partial migration this host records"
+    ),
+)
+@click.option("-T", "--to-names", is_flag=True, help="With -a/--all: migrate each one to a picked first name")
+@click.option("-L", "--max-length", type=int, default=None, help="Pick names of at most this many letters")
+@click.option("-O", "--over-limit", is_flag=True, help="With -a -T: only names longer than max_name_length")
+@click.option("-e", "--engine", help="Adopt an unmanaged session using this client's adapter")
+@click.option("-C", "--source", type=click.Path(file_okay=False, path_type=Path), help="Unmanaged session workspace")
+@click.option(
+    "-l", "--slug-approval", default="", metavar="TASK", help="As in `ai c`: the task that approves a slug in NEW"
+)
+def cmd_migrate_session(
+    old,
+    new,
+    repo,
+    dry_run,
+    yes,
+    finish,
+    accept_kept_hold,
+    beads_only,
+    to_name,
+    status,
+    remote,
+    sweep,
+    to_names,
+    max_length,
+    over_limit,
+    engine,
+    source,
+    slug_approval,
+):
+    """Move the session in slot OLD (``.worktrees/OLD``) to NEW, losing nothing.
+
+    Renames a session already registered in an ``ai c`` slot: worktree, branch,
+    transcript, tasks, memory and resume state. One started outside ``ai`` is
+    registered with ``ai adopt-session`` instead. The session must not be
+    running: exit it and end its tmux session first. Every refusal is checked
+    before the first write, ``--dry-run`` included. ``--finish`` repeats every
+    step keyed by the old name for a slot that already moved, so a migration
+    run before a step existed, or one a live process held back, completes.
+
+    The firstmate registration ``ai c -F`` wrote, when it names OLD, and OLD's
+    launch logs follow NEW too; a registration whose tmux target is live is kept,
+    named, and the command exits 1.
+
+    Every run also cleans up the old name in the other repos under the projects
+    dir: a ``.worktrees/OLD`` slot is retired like ``ai retire-session`` (tips
+    anchored, checkout removed) when it is clean and landed, moved to
+    ``.worktrees/NEW`` in that repo with its venv and links when it holds unlanded
+    work, and kept and named, exiting 1, when it can do neither; an empty ``.worktrees/OLD`` folder git does not
+    register is removed and one with content named; an empty ``OLD-agents``
+    container is removed and a full one named. Run with ``-r`` on a repo whose OLD slot is such a leftover
+    (branch already ``wt/NEW/...``, no transcript), it does only that cleanup, so
+    it works while NEW is live in its own slot elsewhere.
+
+    Every run re-keys the Beads issues assigned to OLD to NEW in each store under the
+    projects dir; ``--finish`` does so only when this host records the migration.
+    """
+    from .session_adopt import AdoptionError
+    from .session_migrate import finish_session, migrate_session, rekey_beads
+
+    if engine is not None:
+        if any(
+            (
+                new,
+                finish,
+                accept_kept_hold,
+                beads_only,
+                status,
+                remote,
+                sweep,
+                to_names,
+                max_length is not None,
+                over_limit,
+            )
+        ):
+            raise click.UsageError("--engine takes SELECTOR, --repo, --to-name and optional --source")
+        _session_migrate_cli._adopt_unmanaged(Tag.MIGRATE, engine, old, repo, to_name, source, dry_run, yes)
+        return
+    if source is not None:
+        raise click.UsageError("--source requires --engine")
+    if accept_kept_hold and (not finish or beads_only or status or remote or sweep or to_names or over_limit):
+        raise click.UsageError("--accept-kept-hold requires --finish for one migration")
+    if remote or status:
+        # Exit 2, not the CLI's usage exit 1, which --status already means "a pair is partial".
+        others = (repo, dry_run, yes, finish, beads_only, to_name is not None, to_names, max_length, over_limit)
+        if not status or any(other not in (None, False) for other in others):
+            _out.error(Tag.MIGRATE, "migrate", "-s/--status takes NAME, -a/--all and -R/--remote only")
+            sys.exit(2)
+        names = [name for name in (old, new) if name]
+        sys.exit(
+            _session_migrate_cli._remote_migration_status(names, every=sweep)
+            if remote
+            else _session_migrate_cli._migration_status(names, every=sweep)
+        )
+    if finish and sweep and not to_names:
+        others = (old, new, repo, beads_only, to_name is not None, max_length, over_limit)
+        if any(other not in (None, False, "") for other in others):
+            _out.error(Tag.MIGRATE, "migrate", "-f/--finish -a/--all takes -n/--dry-run and -y/--yes only")
+            sys.exit(2)
+        sys.exit(_session_migrate_cli._finish_all_recorded(dry_run=dry_run, yes=yes))
+    if finish and not (sweep or to_names or over_limit) and (old or to_name):
+        if to_name and new:
+            raise click.UsageError("--finish takes OLD and NEW, or one of them, or -t/--to-name NAME")
+        old, new, repo = _session_migrate_cli._resolve_finish(old, new, to_name, repo)
+        to_name = None
+    repo_root = (repo or _session.detect_repo_root() or Path.cwd()).resolve()
+    if sweep or to_names or over_limit:
+        if not (sweep and to_names):
+            raise click.UsageError("-a/--all and -T/--to-names go together")
+        _session_migrate_cli._require_current_installed_build(dry_run=dry_run or not yes)
+        sys.exit(
+            _session_migrate_cli._migrate_all_to_names(
+                repo_root, write=yes and not dry_run, dry_run=dry_run, max_length=max_length, over_limit=over_limit
+            )
+        )
+    if to_name is not None:
+        if not old or new:
+            raise click.UsageError("--to-name takes OLD and no NEW: `ai migrate-session OLD --to-name [NAME]`")
+        _session_migrate_cli._require_current_installed_build(dry_run=dry_run)
+        sys.exit(
+            _session_migrate_cli._migrate_one_to_name(
+                repo_root, old, to_name or None, max_length=max_length, dry_run=dry_run, yes=yes
+            )
+        )
+    if not old or not new:
+        raise click.UsageError("OLD and NEW are both required, or use --to-name or --all --to-names")
+    relabel = None
+    if not (finish or beads_only or accept_kept_hold):
+        _session_migrate_cli._require_slug_approval(repo_root, old, new, slug_approval, dry_run=dry_run)
+        relabel = _session_migrate_cli._own_name_relabel(repo_root, old, new)
+    if relabel is not None:
+        _session_migrate_cli._require_current_installed_build(dry_run=dry_run)
+        name, label = relabel
+        sys.exit(
+            _session_migrate_cli._migrate_one_to_name(
+                repo_root, old, name, max_length=None, dry_run=dry_run, yes=yes, label=label
+            )
+        )
+    if not beads_only and not accept_kept_hold:
+        _session_migrate_cli._require_current_installed_build(dry_run=dry_run)
+
+    def _run(preview: bool, frozen=None):
+        if beads_only:
+            return rekey_beads(repo_root, old, new, dry_run=preview, progress=_session_migrate_cli._migrate_progress)
+        run = finish_session if finish else functools.partial(migrate_session, preview=frozen)
+        return run(
+            repo_root,
+            old,
+            new,
+            dry_run=preview,
+            regenerate_script=_engine_command._engine_script_from_meta,
+            progress=_session_migrate_cli._migrate_progress,
+            **({"accept_kept_hold": accept_kept_hold} if accept_kept_hold else {}),
+        )
+
+    try:
+        result = _run(True)
+        if accept_kept_hold and not result.no_op:
+            _session_migrate_cli._require_current_installed_build(dry_run=dry_run, accepting_hold=True)
+        if not dry_run and not result.no_op:
+            # A live session refuses the writing run, so there is nothing to confirm, unless the
+            # finish defers only NEW's own files and writes the rest.
+            if prompted := not yes and (not result.live or result.deferred):
+                _session_migrate_cli._print_migration(result)
+                if not _out.confirm(Tag.MIGRATE, "migrate", f"Migrate {old} to {new}?"):
+                    _out.emit(Tag.MIGRATE, "migrate", "Aborted.", err=True)
+                    sys.exit(1)
+            result = _run(False, None if prompted else result)
+    except (AdoptionError, RuntimeError) as exc:
+        _out.error(Tag.MIGRATE, "migrate", f"{exc}")
+        _session_migrate_cli._print_migration_refusal(str(exc))
+        sys.exit(2)
+
+    _session_migrate_cli._print_migration(result)
+    sys.exit(1 if result.failed or result.references_left else 0)
+
+
+def _print_retirement(result) -> None:
+    """What a ``retire-session`` run removed (or would), what it preserved and what it left."""
+    verb = "would retire" if result.dry_run else "retired"
+    _out.emit(Tag.RETIRE, "retire", f"{result.name}: {verb} {result.worktree}")
+    checked_out = result.branch or "detached HEAD"
+    removal = (
+        "git worktree remove --force --force (interrupted checkout: locked `initializing`, only HEAD's bytes on disk)"
+        if result.dead_checkout
+        else "git worktree remove"
+    )
+    _out.emit(Tag.RETIRE, "retire", f"  checkout: {result.worktree} ({checked_out} at {result.head}) -- {removal}")
+    for anchor in result.anchors:
+        state = "already in place" if anchor.exists else "write"
+        _out.emit(
+            Tag.RETIRE, "retire", f"  anchor: {anchor.ref} -> {anchor.tip} ({state}); branch {anchor.branch} stays"
+        )
+    if result.registry_entries:
+        _out.emit(
+            Tag.RETIRE,
+            "retire",
+            f"  canonical registry: drop {result.registry_entries} entry(ies) for {result.worktree}",
+        )
+    if result.session_rows:
+        _out.emit(Tag.RETIRE, "retire", f"  session registry: drop {result.session_rows} row(s) for {result.name}")
+    _out.emit(Tag.RETIRE, "retire", f"  ledger: append to {result.ledger}")
+    if result.project_dir is not None:
+        _out.emit(Tag.RETIRE, "retire", f"  Claude Code project dir left in place: {result.project_dir}")
+    for warning in result.warnings:
+        _out.emit(Tag.RETIRE, "retire", f"  warning: {warning}", err=True)
+
+
+@_cli_group.command(
+    "retire-session",
+    help=(
+        "Retire a dead session's worktree (its home slot `.worktrees/NAME`, or a probe's): anchor its "
+        "branch tips, then remove the checkout and its registry entry.\n\n"
+        "\b\nTo rename a slot instead, use `ai migrate-session`."
+    ),
+)
+@click.argument("name")
+@click.option(
+    "-r",
+    "--repo",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Repo root that owns .worktrees/ (default: detected from the current directory)",
+)
+@click.option("-n", "--dry-run", is_flag=True, help="Print what would be removed and preserved without writing")
+@click.option("-y", "--yes", is_flag=True, help="Skip the confirmation prompt")
+def cmd_retire_session(name, repo, dry_run, yes):
+    """Retire session NAME's worktree, losing no commit.
+
+    The worktree is the one NAME's run-state record names (a probe's lives outside the
+    repository), else the slot ``.worktrees/NAME``.
+
+    Refused, before anything is written and with ``--dry-run`` too, while the
+    session is running (a Claude Code process, its tmux session or a fresh
+    heartbeat), while the checkout has uncommitted or untracked work, or while
+    its checked-out commit is in neither its upstream nor ``origin/main``. The
+    branch tips are anchored under ``refs/preserved/retire-session/`` and the
+    branches kept; the Claude Code project directory is left in place. A locked
+    checkout is removed only when it proves to be an interrupted, never-started
+    ``git worktree add`` (locked ``initializing``, quiet, unused, and holding only
+    HEAD's bytes or cut-off prefixes of them).
+    """
+    from .session_adopt import AdoptionError
+    from .session_retire import retire_session
+
+    repo_root = (repo or _session.detect_repo_root() or Path.cwd()).resolve()
+    try:
+        result = retire_session(repo_root, name, dry_run=True)
+        if not dry_run:
+            if not yes:
+                _print_retirement(result)
+                if not _out.confirm(Tag.RETIRE, "retire", f"Retire {name}?"):
+                    _out.emit(Tag.RETIRE, "retire", "Aborted.", err=True)
+                    sys.exit(1)
+            result = retire_session(repo_root, name, dry_run=False)
+    except (AdoptionError, RuntimeError) as exc:
+        _out.error(Tag.RETIRE, "retire", f"{exc}")
+        sys.exit(1)
+
+    _print_retirement(result)
+    if not dry_run:
+        from .name_commands import reconcile_title
+
+        _out.emit(Tag.RETIRE, "retire", f"  {reconcile_title(name)}")
+    sys.exit(1 if result.warnings else 0)
+
+
+def _print_deletion(report) -> None:
+    """Each step of a ``delete-session`` run, what it kept, where it archived, and where it stopped."""
+    where = f"owning host {report.owning_host}: " if report.remote else ""
+    verb = "plan" if report.dry_run else "delete"
+    _out.emit(Tag.DELETE, "delete", f"{where}{report.name}: {verb}")
+    for step in report.steps:
+        detail = f"skipped: {step.detail}" if step.status == "skipped" else step.detail
+        _out.emit(Tag.DELETE, "delete", f"  {step.step}: {detail}")
+    for kept in report.kept:
+        _out.emit(Tag.DELETE, "delete", f"  kept: {kept}")
+    if report.archive:
+        _out.emit(Tag.DELETE, "delete", f"  archive: {report.archive}")
+    for command in report.restore:
+        _out.emit(Tag.DELETE, "delete", f"  restore: {command}")
+    for warning in report.warnings:
+        _out.warning(Tag.DELETE, "delete", warning)
+    if report.refused:
+        step, message = report.refused.get("step"), report.refused.get("message")
+        _out.error(Tag.DELETE, "delete", f"{step}: refused: {message}")
+        done = [s.step for s in report.steps if s.status == "done"]
+        _out.emit(Tag.DELETE, "delete", f"stopped at {step}; done: {', '.join(done) or 'none'}", err=True)
+
+
+@_cli_group.command(
+    "delete-session",
+    help=(
+        "Delete every artifact of a session and free its name: stop it, retire its worktree, delete its "
+        "merged branches, archive then remove its transcript, and release its name.\n\n"
+        "Each step keeps its own refusal, and the first refusal stops the chain; a re-run continues from the "
+        "first step not yet done. Run on another host, a recorded remote mirror routes it to the owning host."
+    ),
+)
+@click.argument("name")
+@click.option(
+    "-r",
+    "--repo",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Repo root that owns the session's worktree (default: the name row's repository, else the current one)",
+)
+@click.option("-n", "--dry-run", is_flag=True, help="Print every artifact, the step that removes it and what is kept")
+@click.option("-y", "--yes", is_flag=True, help="Skip the confirmation prompt")
+@click.option(
+    "-t", "--timeout", default=5.0, type=click.FloatRange(min=0), show_default=True, help="Seconds per teardown wait"
+)
+@click.option(
+    "--receipt", is_flag=True, hidden=True, help="Print the result as one JSON receipt, for a routed deletion"
+)
+def cmd_delete_session(name, repo, dry_run, yes, timeout, receipt):
+    """Delete session NAME's processes, worktree, merged branches, transcript and name row.
+
+    Branch tips are anchored by ``retire-session`` first, and the transcript is copied into
+    ``<state>/session-deletions/`` and read back before it is removed; the archive path is
+    printed with a restore command. An unmerged branch is kept and named.
+    """
+    import math
+
+    from .session_delete import delete_session
+
+    if not math.isfinite(timeout):
+        raise click.BadParameter("must be finite", param_hint="--timeout")
+    if receipt:
+        report = delete_session(name, repo=repo, dry_run=dry_run, timeout=timeout, local=True)
+        _out.raw(Untagged.JSON, json.dumps(report.receipt(), sort_keys=True))
+        sys.exit(report.exit_code)
+    if dry_run or not yes:
+        plan = delete_session(name, repo=repo, dry_run=True, timeout=timeout)
+        _print_deletion(plan)
+        if dry_run or plan.refused:
+            sys.exit(plan.exit_code)
+        if not _out.confirm(Tag.DELETE, "delete", f"Delete {name} and every artifact above?"):
+            _out.emit(Tag.DELETE, "delete", "Aborted.", err=True)
+            sys.exit(1)
+    report = delete_session(name, repo=repo, dry_run=False, timeout=timeout)
+    _print_deletion(report)
+    sys.exit(report.exit_code)
+
+
+def _print_audit(report, ready, skipped, out=None) -> None:
+    """Print the survey: collisions first, then every session, then the triage."""
+    stream = out
+    _out.emit(
+        Tag.AUDIT,
+        "audit",
+        f"Scanned {report.scanned_transcripts} transcripts in {report.scanned_project_dirs} project "
+        f"directories — {len(report.sessions)} titled session(s) across {len(report.repos)} repo(s).",
+        file=stream,
+    )
+
+    if report.collisions:
+        _out.emit(
+            Tag.AUDIT, "audit", f"\nTitle collisions ({len(report.collisions)}) — a human must choose:", file=stream
+        )
+        for title, group in report.collisions.items():
+            _out.emit(Tag.AUDIT, "audit", f"  {title!r} claimed by {len(group)} transcripts:", file=stream)
+            for record in group:
+                _out.emit(
+                    Tag.AUDIT,
+                    "audit",
+                    f"    {record.transcript} ({record.lines} lines, cwd={record.cwd or '<unrecorded>'})",
+                    file=stream,
+                )
+
+    if report.sessions:
+        _out.emit(Tag.AUDIT, "audit", "\nSessions:", file=stream)
+        for record in report.sessions:
+            _out.emit(Tag.AUDIT, "audit", f"  {record.describe()}", file=stream)
+
+    bound = [record for record in report.sessions if record.binding is not None]
+    if bound:
+        _out.emit(Tag.AUDIT, "audit", f"\nWorktree bindings ({len(bound)}):", file=stream)
+        for record in bound:
+            state = "LIVE, left alone" if record.binding.live else "stale, clear with -b/--clear-stale-bindings"
+            _out.emit(
+                Tag.AUDIT,
+                "audit",
+                f"  {record.title}: worktree={record.binding.worktree_path} "
+                f"returns-to={record.binding.original_cwd or '<unrecorded>'} [{state}]",
+                file=stream,
+            )
+
+    if ready:
+        _out.emit(Tag.AUDIT, "audit", f"\nAdoptable ({len(ready)}):", file=stream)
+        for record in ready:
+            _out.emit(Tag.AUDIT, "audit", f"  {record.title} -> {record.slot}", file=stream)
+    if skipped:
+        _out.emit(Tag.AUDIT, "audit", f"\nSkipped ({len(skipped)}):", file=stream)
+        for record, reason in skipped:
+            _out.emit(Tag.AUDIT, "audit", f"  {record.title}: {reason}", file=stream)
+
+
+@_cli_group.command(
+    "audit-sessions",
+    help="Survey titled Claude Code sessions fleet-wide and report which `ai c <n>` cannot resume",
+)
+@click.option(
+    "-r",
+    "--repo",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Report only sessions owned by this repo root (default: every repo found)",
+)
+@click.option("-t", "--title", default="", help="Report only the session with this exact title")
+@click.option("-a", "--adopt", "run_adopt", is_flag=True, help="Adopt every session that is safe to adopt")
+@click.option("-n", "--dry-run", is_flag=True, help="With -a: show what would be adopted without writing anything")
+@click.option("-y", "--yes", is_flag=True, help="Skip the confirmation prompt (never covers a title collision)")
+@click.option(
+    "-N",
+    "--naming",
+    "naming_audit",
+    is_flag=True,
+    help="Read-only naming census across slots, registry and launch artifacts",
+)
+@click.option(
+    "-b",
+    "--clear-stale-bindings",
+    "clear_bindings",
+    is_flag=True,
+    help="Clear stale worktree bindings in place, without adopting (live bindings are left alone)",
+)
+def cmd_audit_sessions(repo, title, run_adopt, dry_run, yes, naming_audit=False, clear_bindings=False):
+    """Survey every titled CC session, then optionally drive their adoption.
+
+    The survey scans outward from ``~/.claude/projects/`` rather than inward from
+    a list of repos, so a session that ran in an agent worktree under
+    ``<repo>/.claude/worktrees/<id>`` is found and attributed without anyone
+    supplying its path. Adoption itself is delegated to ``ai adopt-session``'s
+    module, so the duplicate-title and live-session gates apply unchanged.
+    """
+    if naming_audit:
+        if run_adopt:
+            raise click.UsageError("--naming is read-only and cannot be combined with --adopt")
+        from .session_audit import audit_naming
+
+        findings = audit_naming(repos=[repo.resolve()] if repo else None)
+        if title:
+            findings = [finding for finding in findings if finding.name == title]
+        for finding in findings:
+            _out.emit(Tag.AUDIT, "audit", f"{finding.rule}: {finding.name}: {finding.artifact}: {finding.detail}")
+        _out.emit(Tag.AUDIT, "audit", f"Naming audit: {len(findings)} violation(s); read-only local snapshot.")
+        sys.exit(1 if findings else 0)
+
+    if clear_bindings:
+        if run_adopt or naming_audit or dry_run:
+            raise click.UsageError(
+                "--clear-stale-bindings cannot be combined with --adopt, --naming or --dry-run; "
+                "the survey without it is the preview"
+            )
+        from .session_audit import clear_stale_bindings, survey
+
+        repairs = clear_stale_bindings(survey(repo=repo, title=title or None))
+        cleared = sum(repair.cleared for repair in repairs)
+        for repair in repairs:
+            if repair.refused:
+                _out.emit(Tag.AUDIT, "audit", f"Left {repair.transcript}: {repair.refused}")
+            elif repair.cleared and repair.binding is not None:
+                _out.emit(
+                    Tag.AUDIT,
+                    "audit",
+                    f"Cleared {repair.cleared} worktree-state record(s) in {repair.transcript} "
+                    f"(was bound to {repair.binding.worktree_path})",
+                )
+        repaired = sum(1 for repair in repairs if repair.cleared)
+        _out.emit(
+            Tag.AUDIT,
+            "audit",
+            f"Worktree bindings: {cleared} record(s) cleared in {repaired} session(s), "
+            f"{len(repairs) - repaired} left unchanged.",
+        )
+        sys.exit(1 if any(repair.failed for repair in repairs) else 0)
+
+    from .session_adopt import AdoptionError, TitleCollision
+    from .session_audit import adopt_ready, survey, triage
+
+    report = survey(repo=repo, title=title or None)
+    ready, skipped = triage(report)
+
+    if not report.sessions:
+        scope = " matching the filters" if (repo or title) else ""
+        _out.emit(Tag.AUDIT, "audit", f"No titled sessions found{scope} — nothing to audit.")
+        sys.exit(0)
+
+    if not run_adopt:
+        _print_audit(report, ready, skipped)
+        sys.exit(0)
+
+    _print_audit(report, ready, skipped)
+    if not ready:
+        _out.emit(Tag.AUDIT, "audit", "\nNothing safe to adopt.")
+        sys.exit(1 if skipped else 0)
+
+    if not dry_run and not yes and not _out.confirm(Tag.ADOPT, "adopt", f"Adopt {len(ready)} session(s)?"):
+        _out.emit(Tag.AUDIT, "adopt", "Aborted.", err=True)
+        sys.exit(1)
+
+    outcomes, _ = adopt_ready(report, dry_run=dry_run)
+    failures = 0
+    for record, outcome in outcomes:
+        if isinstance(outcome, TitleCollision):
+            failures += 1
+            _session_migrate_cli._print_collision(outcome)
+            _out.emit(Tag.AUDIT, "adopt", f"Paused on {record.title} — continuing with the rest.", err=True)
+        elif isinstance(outcome, AdoptionError):
+            failures += 1
+            _out.emit(Tag.AUDIT, "adopt", f"Skipped {record.title}: {outcome}", err=True)
+        else:
+            _session_migrate_cli._print_adoption(outcome)
+    _out.emit(Tag.AUDIT, "adopt", f"\n{len(outcomes) - failures} adopted, {failures + len(skipped)} skipped.")
+    sys.exit(1 if (failures or skipped) else 0)
+
+
+# --- tunnel group ---
+
+
+@_cli_group.group("tunnel", help="autossh SSH tunnels to the remote server")
+def cmd_tunnel_group():
+    pass
+
+
+@cmd_tunnel_group.command("start", help="Start an SSH tunnel")
+@click.argument("local_port", type=int)
+@click.argument("remote_port", type=int, required=False, default=None)
+@click.option("-L", "--forward", is_flag=True, help="Create a forward tunnel (default: reverse)")
+def cmd_tunnel_start(local_port, remote_port, forward):
+    config = _config.load_config()
+    if remote_port is None:
+        remote_port = local_port
+    _tunnel._cmd_tunnel_start(local_port, remote_port, forward=forward, config=config)
+    sys.exit(0)
+
+
+@cmd_tunnel_group.command("stop", help="Stop an SSH tunnel")
+@click.argument("port", type=int)
+def cmd_tunnel_stop(port):
+    _tunnel._cmd_tunnel_stop(port)
+    sys.exit(0)
+
+
+@cmd_tunnel_group.command("status", help="Show running SSH tunnels")
+def cmd_tunnel_status():
+    _tunnel._cmd_tunnel_status()
+    sys.exit(0)
+
+
+# --- cdp group ---
+
+
+@_cli_group.group("cdp", help="Chrome DevTools Protocol browser management")
+def cmd_cdp_group():
+    pass
+
+
+@cmd_cdp_group.command("start", help="Launch Chrome with a CDP port")
+@click.option("-p", "--port", type=int, default=None, help="CDP port (default: [cdp].port in config)")
+@_tunnel._cdp_profile_option
+@click.option("-I", "--no-incognito", is_flag=True, help="Use a normal (persistent) profile")
+@click.option("-t", "--tunnel", is_flag=True, help="Start an SSH tunnel alongside Chrome")
+@click.option("-L", "--forward", is_flag=True, help="Use forward tunnel (default: reverse)")
+@click.option("-W", "--no-window", is_flag=True, help="Start with no browser window, taking no focus")
+def cmd_cdp_start(port, profile, no_incognito, tunnel, forward, no_window):
+    config = _config.load_config()
+    port = config.get("cdp", {}).get("port", 9222) if port is None else port
+    _tunnel._cmd_cdp_start(
+        port, not no_incognito, config, tunnel=tunnel, forward=forward, profile=profile, no_window=no_window
+    )
+    sys.exit(0)
+
+
+@cmd_cdp_group.command("stop", help="Stop a CDP-launched Chrome instance")
+@click.option("-p", "--port", type=int, default=None, help="CDP port")
+@_tunnel._cdp_profile_option
+@click.option("-t", "--tunnel", is_flag=True, help="Also stop the SSH tunnel for this port")
+def cmd_cdp_stop(port, profile, tunnel):
+    config = _config.load_config()
+    port = config.get("cdp", {}).get("port", 9222) if port is None else port
+    _tunnel._cmd_cdp_stop(port, tunnel=tunnel, profile=profile)
+    sys.exit(0)
+
+
+@cmd_cdp_group.command("status", help="Show CDP Chrome status")
+@click.option("-p", "--port", type=int, help="Show only this CDP port")
+@_tunnel._cdp_profile_option
+def cmd_cdp_status(port, profile):
+    _tunnel._cmd_cdp_status(profile=profile, port=port)
+    sys.exit(0)
+
+
+# --- watch-vpn / ps / sync / reconnect / update / deploy / attach / ls ---
+
+
+@_cli_group.command("watch-vpn", help="Run the VPN watch daemon")
+def cmd_watch_vpn():
+    from .vpn_watch import run_vpn_watch
+
+    run_vpn_watch(_config.load_config())
+    sys.exit(0)
+
+
+def _ps_options(func):
+    func = click.option(
+        "-r", "--refresh", is_flag=True, help="Re-check the remote host over SSH instead of using the cached result"
+    )(func)
+    return click.option(
+        "-f", "--force", is_flag=True, help="With clean: also kill suspect processes, and do not prompt"
+    )(func)
+
+
+def _run_ps(action: list[str], force: bool, refresh: bool) -> None:
+    from .process_hygiene import cmd_ps as _cmd_ps
+
+    args = [*action, *(["--force"] if force else []), *(["--refresh"] if refresh else [])]
+    sys.exit(_cmd_ps(args, _config.load_config()))
+
+
+@_cli_group.group(
+    "ps",
+    invoke_without_command=True,
+    help="Process hygiene — show/kill stale ai-cli processes. With no command, list every managed "
+    "process on this machine and the configured remote host, with its orphan score.",
+)
+@_ps_options
+@click.pass_context
+def cmd_ps(ctx, force, refresh):
+    if ctx.invoked_subcommand is None:
+        _run_ps([], force, refresh)
+    if force or refresh:
+        raise click.UsageError(f"put -f/--force and -r/--refresh after the command: ai ps {ctx.invoked_subcommand} -f")
+
+
+@cmd_ps.command(
+    "clean",
+    help="Kill orphaned processes after a confirmation prompt; suspect ones only with -f/--force",
+)
+@_ps_options
+def cmd_ps_clean(force, refresh):
+    _run_ps(["clean"], force, refresh)
+
+
+@cmd_ps.command(
+    "cron",
+    help="Non-destructive maintenance: remove stale transport files and refresh the remote cache. "
+    "Never kills a process.",
+)
+@_ps_options
+def cmd_ps_cron(force, refresh):
+    _run_ps(["cron"], force, refresh)
+
+
+@_cli_group.group("sync", help="Sync CC session data (JSONL + memory files) across machines")
+def cmd_sync():
+    pass
+
+
+def _sync_flags(**flags: bool) -> list[str]:
+    return [f"--{name.replace('_', '-')}" for name, given in flags.items() if given]
+
+
+def _memories_only_option(func):
+    return click.option("-m", "--memories-only", is_flag=True, help="Sync memory files only, not session transcripts")(
+        func
+    )
+
+
+def _dry_run_option(func):
+    return click.option("-n", "--dry-run", is_flag=True, help="Report what would change without writing anything")(func)
+
+
+def _verbose_option(func):
+    return click.option("-v", "--verbose", is_flag=True, help="Print each file as it is processed")(func)
+
+
+def _force_option(func):
+    return click.option("-f", "--force", is_flag=True, help="Overwrite the other side's changes instead of stopping")(
+        func
+    )
+
+
+@cmd_sync.command(
+    "push",
+    help="Push local CC data to the staging repo and server. Exits 2 when conflicts were preserved.",
+)
+@_memories_only_option
+@_dry_run_option
+@_verbose_option
+@_force_option
+def cmd_sync_push(memories_only, dry_run, verbose, force):
+    from .sync import sync_push
+
+    sys.exit(sync_push(_sync_flags(memories_only=memories_only, dry_run=dry_run, verbose=verbose, force=force)))
+
+
+@cmd_sync.command(
+    "pull",
+    help="Pull from the staging repo and apply it to the local CC projects dir. Exits 2 when conflicts were preserved.",
+)
+@_memories_only_option
+@_dry_run_option
+@_verbose_option
+@_force_option
+@click.option(
+    "-p", "--prefer-remote", is_flag=True, help="When a memory file differs on both sides, apply the remote copy"
+)
+def cmd_sync_pull(memories_only, dry_run, verbose, force, prefer_remote):
+    from .sync import sync_pull
+
+    flags = _sync_flags(
+        memories_only=memories_only, dry_run=dry_run, verbose=verbose, force=force, prefer_remote=prefer_remote
+    )
+    sys.exit(sync_pull(flags))
+
+
+@cmd_sync.command("conflicts", help="List unresolved conflict files and recent conflict log entries")
+def cmd_sync_conflicts():
+    from .sync import sync_conflicts
+
+    sys.exit(sync_conflicts([]))
+
+
+@cmd_sync.command(
+    "resolve",
+    help="Resolve accumulated conflict files: delete transcript conflict backups and merge memory "
+    "conflicts. Exits 1 when a memory file could not be merged automatically.",
+)
+@_dry_run_option
+@_verbose_option
+def cmd_sync_resolve(dry_run, verbose):
+    from .sync import sync_resolve
+
+    sys.exit(sync_resolve(_sync_flags(dry_run=dry_run, verbose=verbose)))
+
+
+@cmd_sync.command(
+    "watch",
+    help="Listen for pull requests from other machines and run `ai sync pull --force` on each. "
+    "Exits 2 when a watcher is already running.",
+)
+@click.option(
+    "-a",
+    "--auto",
+    is_flag=True,
+    help="Started by a session launch: exit quietly when [sync] auto_watch is off for this machine",
+)
+@_verbose_option
+def cmd_sync_watch(auto, verbose):
+    from .sync import sync_watch
+
+    sys.exit(sync_watch(_sync_flags(auto=auto, verbose=verbose)))
+
+
+@cmd_sync.command("cleanup", help="Remove stale transcript copies and orphan lock dirs from worktree CC dirs")
+@_dry_run_option
+@_verbose_option
+def cmd_sync_cleanup(dry_run, verbose):
+    from .sync import _cc_projects_dir, clean_worktree_cc_dirs, get_local_prefix
+
+    removed_jsonl, removed_lock = clean_worktree_cc_dirs(
+        _cc_projects_dir(),
+        get_local_prefix(),
+        dry_run=dry_run,
+        verbose=verbose,
+    )
+    verb = "Would remove" if dry_run else "Removed"
+    _out.emit(Tag.SYNC, "cleanup", f"{verb}: {removed_jsonl} stale JSONL copies, {removed_lock} orphan lock dirs")
+    sys.exit(0)
+
+
+@cmd_sync.command(
+    "repair-worktree",
+    help="Copy every conversation from a project's main CC dir into a worktree's CC dir, so the "
+    "worktree session can resume them. Example: ai sync repair-worktree myproject wt-1",
+)
+@click.argument("project")
+@click.argument("worktree")
+@_dry_run_option
+@_verbose_option
+def cmd_sync_repair_worktree(project, worktree, dry_run, verbose):
+    from .sync import _cc_projects_dir, get_local_prefix, repair_worktree_cc_dir
+
+    copied = repair_worktree_cc_dir(
+        project_name=project,
+        wt_name=worktree,
+        cc_projects_dir=_cc_projects_dir(),
+        local_prefix=get_local_prefix(),
+        dry_run=dry_run,
+        verbose=verbose,
+    )
+    sys.exit(0 if copied >= 0 else 1)
+
+
+@_cli_group.group("ws", help="Workspace-wide operations across all repos")
+def cmd_ws_group():
+    pass
+
+
+@cmd_ws_group.command("pull", help="Pull/rebase all repos and worktrees in a VS Code workspace file")
+@click.option("--workspace", "-w", "workspace_path", default=None, help="Path to .code-workspace file")
+@click.option("--remote", "-r", "use_remote", is_flag=True, default=False, help="Use remote workspace file")
+@click.option("--dry-run", "-d", is_flag=True, default=False, help="Print plan without touching git")
+@click.option("--verbose", "-v", is_flag=True, default=False, help="Show full git output per repo/worktree")
+def cmd_ws_pull(workspace_path, use_remote, dry_run, verbose):
+    from pathlib import Path
+
+    from .workspace import ws_pull
+
+    cfg = _config.load_config().get("workspace", {})
+
+    if workspace_path:
+        ws_path = Path(workspace_path).expanduser().resolve()
+    elif use_remote:
+        remote = cfg.get("remote_path", "")
+        if not remote:
+            _out.error(
+                Tag.WORKSPACE,
+                "pull",
+                "[workspace] remote_path not configured in config.toml. Set it or use --workspace PATH.",
+            )
+            sys.exit(1)
+        ws_path = Path(remote).expanduser().resolve()
+    else:
+        local = cfg.get("local_path", "")
+        if not local:
+            _out.error(
+                Tag.WORKSPACE,
+                "pull",
+                "[workspace] local_path not configured in config.toml. Set it or use --workspace PATH.",
+            )
+            sys.exit(1)
+        ws_path = Path(local).expanduser().resolve()
+
+    sys.exit(ws_pull(ws_path, dry_run=dry_run, verbose=verbose))
+
+
+@_cli_group.command("reconnect", help="Print reconnect commands for remote tmux sessions")
+@click.argument("sessions", nargs=-1)
+def cmd_reconnect(sessions):
+    config = _config.load_config()
+    requested = [int(x) for x in sessions if x.isdigit()] if sessions else None
+    _do_reconnect(requested, config)
+
+
+@_cli_group.command(
+    "list-machines",
+    help="List configured and SSH-discovered remote machines grouped with their aliases",
+)
+@click.option("-j", "--json", "as_json", is_flag=True, help="Print machines as JSON")
+def cmd_list_machines(as_json):
+    """Show configured and SSH-discovered remote machines grouped with their aliases."""
+    _remote_machines.run_list_machines(_config.load_config(read_only=True), as_json=as_json)
+
+
+@_cli_group.command("ssh", help="Open an interactive SSH shell on ALIAS, or the configured default when omitted")
+@click.argument("alias", required=False, default="", metavar="[ALIAS]")
+def cmd_ssh(alias):
+    """Connect to ALIAS, or the configured default remote machine."""
+    config = _config.load_config()
+    try:
+        _, remote_cfg, _, _ = _remote_machines.resolve_or_pick_remote_machine(
+            config,
+            alias,
+            interactive=_config._can_prompt(),
+        )
+    except _remote_machines.RemoteMachineCancelledError as exc:
+        _out.error(Tag.REMOTE, "connect", str(exc))
+        sys.exit(130)
+    except _config.RemoteMachineError as exc:
+        _out.error(Tag.REMOTE, "connect", str(exc))
+        sys.exit(1)
+
+    host = remote_cfg.get("host", "")
+    if not host:
+        _out.error(Tag.REMOTE, "connect", "[remote] host not set in ~/.config/ai-cli-utils/config.toml")
+        sys.exit(1)
+    user = remote_cfg.get("user", "ubuntu")
+    port = str(remote_cfg.get("port", 22))
+    ssh_args = ["ssh", "-p", port]
+    if id_file := remote_cfg.get("identity_file", ""):
+        ssh_args += ["-i", str(Path(id_file).expanduser())]
+    ssh_args.append(f"{user}@{host}")
+    if shutil.which("ssh") is None:
+        _out.error(Tag.REMOTE, "connect", _remote_launch._missing_ssh_message("ssh"))
+        sys.exit(127)
+    _terminal._exec_handoff("ssh", ssh_args)
+
+
+@_cli_group.command("update", help="Update a local-clone install (git pull + uv tool install); PyPI: ai upgrade")
+@click.option(
+    "-f",
+    "--force",
+    is_flag=True,
+    help="Reinstall with uv's --reinstall: bypass its cache and reinstall every dependency, repairing them",
+)
+@click.option("-q", "--quiet", is_flag=True, help="Capture git/uv output; report one line naming the new version")
+@click.option("-v", "--verbose", is_flag=True, help="Show the full git/uv transcript even when --quiet is passed")
+@click.option(
+    "--package-only",
+    is_flag=True,
+    hidden=True,
+    help="Internal: the launch-time update; reinstall this package alone, not its dependencies",
+)
+def cmd_update(force, quiet, verbose, package_only):
+    config = _config.load_config()
+    _self_update._do_update_or_deploy(
+        force_reinstall=force, config=config, quiet=quiet and not verbose, package_only=package_only
+    )
+
+
+@_cli_group.command("deploy", help="Alias for ai update (historical)")
+@click.option(
+    "-f",
+    "--force",
+    is_flag=True,
+    help="Reinstall with uv's --reinstall: bypass its cache and reinstall every dependency, repairing them",
+)
+@click.option("-q", "--quiet", is_flag=True, help="Capture git/uv output; report one line naming the new version")
+@click.option("-v", "--verbose", is_flag=True, help="Show the full git/uv transcript even when --quiet is passed")
+@click.option(
+    "--package-only",
+    is_flag=True,
+    hidden=True,
+    help="Internal: the launch-time update; reinstall this package alone, not its dependencies",
+)
+def cmd_deploy(force, quiet, verbose, package_only):
+    config = _config.load_config()
+    _self_update._do_update_or_deploy(
+        force_reinstall=force, config=config, quiet=quiet and not verbose, package_only=package_only
+    )
+
+
+@_cli_group.command(
+    "backfill-trust",
+    help="Register Claude Code workspace trust for every repo under a root "
+    "(fixes 'workspace has not been trusted' permission drops, GH #72896)",
+)
+@click.option(
+    "--root",
+    "-r",
+    default=None,
+    help="Root to scan for git repos (default: the configured [project] projects_dir)",
+)
+def cmd_backfill_trust(root):
+    from .trust import backfill_projects_trust
+
+    # Resolved at invocation rather than declared as the literal "~/projects": a click
+    # default is evaluated at import time and cannot read configuration, so a machine whose
+    # projects live elsewhere silently backfilled nothing.
+    added = backfill_projects_trust(Path(root).expanduser() if root else _get_projects_dir())
+    if added:
+        _out.emit(Tag.TRUST, "register", f"Registered workspace trust for {len(added)} workspace(s) in ~/.claude.json:")
+        for key in added:
+            _out.emit(Tag.TRUST, "register", f"  + {key}")
+    else:
+        _out.emit(Tag.TRUST, "register", "All workspaces under the root are already trusted — nothing to change.")
+
+
+@_cli_group.command("attach", help="Attach to a tmux session by name")
+@click.argument("session_name")
+def cmd_attach(session_name):
+    _session_attach._do_attach(session_name)
+
+
+@_cli_group.command("ls", help="List tmux sessions (fzf picker when available)")
+@click.option("-a", "--all", "show_all", is_flag=True, help="Show all tmux sessions (not just ai-cli ones)")
+def cmd_ls(show_all):
+    _do_ls(show_all)
+
+
+# --- Public entry points ---
+
+
+def _windows_expand_args(argv: "list[str]") -> bool:
+    """Whether Click may expand ``~`` and globs in ``argv`` on Windows (it never does elsewhere).
+
+    Off for the session-launch commands only. Their arguments are a session name, a project,
+    engine passthrough text and the chief's ``-H/--fm-home``; with ``-R`` that home belongs
+    to the REMOTE machine, so it must reach the remote ``ai`` exactly as typed -- a Windows
+    launcher expanding ``~/chief`` to ``<userprofile>/chief`` before forwarding it to a Linux
+    host is a wrong path. A local chief launch still expands it, in ``resolve_chief_home``.
+    Every other command keeps Click's expansion, which its ``click.Path`` arguments rely on.
+    """
+    command = next((arg for arg in argv if not arg.startswith("-")), "")
+    session_commands = {
+        name for name, cmd in _cli_group.commands.items() if cmd.context_settings == _session_cli.SESSION_CONTEXT
+    }
+    if not command or command in _cli_group.commands:
+        return command not in session_commands
+    return True
+
+
+def cli() -> None:
+    """Top-level CLI entry point.
+
+    Handles the ``ai internal`` machine-to-machine fast path directly (sub-
+    millisecond startup for bash-hook callers) and delegates everything else
+    to the Click command group. Click usage errors exit with code 1 so the
+    exit contract matches the argparse/sys.argv dispatcher it replaces.
+
+    An ``ai_cli`` module that fails to import mid-command (the install was replaced
+    under a running launch) is reported as one line with a retry hint and a nonzero
+    exit, for every lazy import at once; see :mod:`ai_cli.launch_imports`.
+    """
+    try:
+        _dispatch_cli()
+    except ImportError as exc:
+        message = _launch_imports.install_changed_message(exc)
+        if message is None:
+            raise
+        _out.error(Tag.CLI, "install", message)
+        sys.exit(_launch_imports.INSTALL_CHANGED_EXIT)
+
+
+def _dispatch_cli() -> None:
+    """Run the ``ai internal`` fast path or the Click group, mapping their failures to exit codes."""
+    if len(sys.argv) > 1 and sys.argv[1] == "internal":
+        try:
+            from .internal_dispatch import handle_internal
+
+            handle_internal(sys.argv[2:])
+        except KeyboardInterrupt:
+            # `handle_internal` always calls sys.exit (raising SystemExit, not
+            # caught here), so this only fires when Ctrl+C lands mid-startup --
+            # e.g. during module import or config load. Bash callers invoke this
+            # path many times per launch (session_script.py); an unhandled
+            # KeyboardInterrupt here would print a raw traceback on every one of
+            # them instead of exiting quietly like the Click path below already
+            # does.
+            sys.exit(1)
+        return
+    try:
+        _cli_group(prog_name="ai", standalone_mode=False, windows_expand_args=_windows_expand_args(sys.argv[1:]))
+    except click.exceptions.UsageError as exc:
+        _out.click_failure(exc)
+        sys.exit(1)
+    except click.exceptions.ClickException as exc:
+        _out.click_failure(exc)
+        sys.exit(exc.exit_code)
+    except click.exceptions.Abort:
+        sys.exit(1)
+    except KeyboardInterrupt:
+        # standalone_mode=False means Click does not convert a raw Ctrl-C
+        # (e.g. from an interactive input() prompt like registry sync) into
+        # click.exceptions.Abort itself — without this handler it propagates
+        # as an unhandled KeyboardInterrupt and prints a Python traceback.
+        sys.exit(1)
+    sys.exit(0)
+
+
+def main() -> None:
+    """uv-tool console-script entry. Alias for :func:`cli`."""
+    cli()
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()
