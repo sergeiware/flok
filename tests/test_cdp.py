@@ -7,6 +7,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from contextlib import ExitStack
@@ -613,6 +614,22 @@ class TestLinuxDisplayEnv:
         assert "WAYLAND_DISPLAY" not in env
         assert "DISPLAY" not in env
         assert "XAUTHORITY" not in env
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="X11 sockets")
+    def test_given_a_socket_nobody_listens_on_when_resolved_then_it_is_not_chosen(self, monkeypatch):
+        monkeypatch.delenv("DISPLAY", raising=False)
+        with tempfile.TemporaryDirectory(dir="/tmp") as short:
+            x11_dir = Path(short)
+            with socket.socket(socket.AF_UNIX) as dead:
+                dead.bind(str(x11_dir / "X99"))
+
+            assert tunnel._linux_display_env(x11_socket_dir=x11_dir)["DISPLAY"] == ":0"
+
+            with socket.socket(socket.AF_UNIX) as live:
+                live.bind(str(x11_dir / "X100"))
+                live.listen()
+
+                assert tunnel._linux_display_env(x11_socket_dir=x11_dir)["DISPLAY"] == ":100"
 
     def test_given_non_zero_wayland_and_kde_xauth_when_resolved_then_discovers_active_session_vars(
         self, tmp_path, monkeypatch

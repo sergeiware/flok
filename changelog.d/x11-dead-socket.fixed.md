@@ -1,0 +1,1 @@
+- On Linux, `ai cdp start` no longer picks an X11 socket file that no server listens on when `DISPLAY` is unset.
