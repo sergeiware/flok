@@ -273,6 +273,11 @@ def _dispatch_internal(argv: list[str]) -> None:
         sys.exit(_internal_emit(argv[1:]))
     if action == "progress":
         sys.exit(_internal_progress(argv[1:]))
+    if action == "codex-companion":
+        from . import codex_companion
+
+        codex_companion.launch()
+        sys.exit(0)
     config = _config.load_config()
 
     if action == "prepare-project-env":

@@ -2543,7 +2543,10 @@ with open(path, 'w') as f:
             fi
           fi
         fi
-{codex_headless_check}        # Record this pane for the thread, so a tool inside Codex finds its own pane even
+{codex_headless_check}        if {codex_attended}$first_run && [[ -n "${{TMUX_PANE:-}}" ]]; then
+          {LAUNCH_LOG_ENV}="$_ai_launch_log" ai internal codex-companion || true
+        fi
+        # Record this pane for the thread, so a tool inside Codex finds its own pane even
         # when the app-server it runs under inherited a pane that has since closed.
         {codex_attended}(ai internal bind-codex-pane "${{TMUX_PANE:-}}" "$ai_name" >/dev/null 2>&1 || true) &
         if [[ $# -gt 0 ]]; then printf '%s' "$1" > "$prompt_file.codex"; fi
