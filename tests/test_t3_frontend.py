@@ -144,7 +144,12 @@ def test_given_t3_when_launching_then_one_thread_has_resolved_settings(world, en
         ]
     ]
     assert "thread-1" in result.output and "open T3 Code" in result.output
-    assert session_registry.load_registry()["sessions"] == []
+    records = session_registry.load_registry()["sessions"]
+    assert len(records) == 1
+    assert records[0]["frontend"] == "t3"
+    assert records[0]["t3_thread_id"] == "thread-1"
+    assert records[0]["t3_project"] == str(world.fleet.repo)
+    assert records[0]["relaunch"] == "never"
     assert not session_registry.load_registry().get("launch_reservations")
 
 

@@ -1,6 +1,7 @@
 """Boot relaunch policy: automatic writes default to ``auto`` and never mask an owner's choice."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -154,6 +155,7 @@ def test_given_owner_never_when_generation_recovers_a_recipe_then_owner_never_su
 def test_given_running_session_when_policy_changes_then_changed_at_is_untouched_and_policy_time_recorded(
     publishing, monkeypatch
 ):
+    monkeypatch.setattr("ai_cli.t3.shutil", SimpleNamespace(which=lambda name: None))
     before = _record("c-session-1")["changed_at"]
     listed_before = json.loads(_cli("sessions", "list", "-j").output)[0]["changed_at"]
     monkeypatch.setattr(registry, "_now", lambda: "2099-01-02T03:04:05Z")

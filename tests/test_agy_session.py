@@ -322,7 +322,7 @@ def test_given_api_key_env_vars_when_strip_api_keys_called_then_removes_all_bill
 def test_given_secret_laden_environment_when_restrict_env_called_then_only_allowlisted_names_remain():
     env = {
         "PATH": "/usr/bin",
-        "HOME": "/ho" "me/u",
+        "HOME": "/srv/u",
         "TMUX_PANE": "%3",
         "LC_ALL": "C",
         "XDG_RUNTIME_DIR": "/run/user/1",
@@ -3277,7 +3277,7 @@ def _write_agy_slot_record(state_dir: Path, slot: str, cwd: Path) -> Path:
                 "execution_mode": "interactive",
                 "route": "local-tmux",
                 "in_flight": {
-                    "to" "ken": "deadbeef" * 4,
+                    "to" + "ken": "deadbeef" * 4,
                     "writer": {"pid": 999999, "backend": "procfs", "start_time": 1},
                     "launched_at": "2026-01-01T00:00:00+00:00",
                     "client_version": "1.0.0",

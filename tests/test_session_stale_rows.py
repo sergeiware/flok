@@ -37,7 +37,7 @@ def _row(name: str, *, kind: str = "local", hours: float = 240, **fields) -> dic
         "kind": kind,
         "name": name,
         "relaunch_argv": ["ai", "c", name],
-        "cwd": "/ho" "me/user/projects/myproject",
+        "cwd": "/srv/user/projects/myproject",
         "remote": None,
         "iterm2": None,
         "launched_at": stamp,

@@ -79,7 +79,7 @@ def _write_agy_record(record: Path, worktree: Path, slot: str, writer: dict, *, 
         "execution_mode": "interactive",
         "route": route,
         "in_flight": {
-            "to" "ken": "fixture-token",
+            "to" + "ken": "fixture-token",
             "writer": writer,
             "launched_at": "2026-11-21T00:00:00+00:00",
             "client_version": "1.5.14",
@@ -107,7 +107,7 @@ def _write_codex_record(
         "result": "confirmed",
         "resumable": {"thread_id": THREAD_1, "rollout_path": str(rollout)},
         "in_flight": {
-            "to" "ken": "fixture-token",
+            "to" + "ken": "fixture-token",
             "writer": writer,
             "launched_at": "2026-11-21T00:00:00+00:00",
             "client_version": "0.171.0",

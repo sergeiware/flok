@@ -488,7 +488,7 @@ class TestRunTransportLoop:
                 [_make_proc(returncode=1, poll_sequence=[None, 1]), _make_proc(returncode=0, poll_sequence=[None, 0])]
             )
             nc = _mock_nats_client()
-            extra = {} if tailscale_up is None else {"tailscale_host": "100.64." "0.1"}
+            extra = {} if tailscale_up is None else {"tailscale_host": "100.64." + "0.1"}
 
             async def run(popen_calls=popen_calls, nc=nc, extra=extra, tailscale_up=tailscale_up):
                 with (
@@ -644,7 +644,7 @@ class TestRunTransportLoop:
                     CLEANUP_CMD,
                     SESSION,
                     CONFIG,
-                    tailscale_host="100.64." "0.1",
+                    tailscale_host="100.64." + "0.1",
                 )
 
         asyncio.run(run())
@@ -686,7 +686,7 @@ class TestRunTransportLoop:
                     CLEANUP_CMD,
                     SESSION,
                     CONFIG,
-                    tailscale_host="100.64." "0.1",
+                    tailscale_host="100.64." + "0.1",
                 )
 
         asyncio.run(run())
@@ -807,7 +807,7 @@ class TestEnsureTailscaleUp:
                     patch("ai_cli.transport.asyncio.to_thread", new_callable=AsyncMock, return_value=reachable),
                     patch("ai_cli.main.sys.platform", platform),
                 ):
-                    return await _ensure_tailscale_up("100.64." "0.1", timeout=0)
+                    return await _ensure_tailscale_up("100.64." + "0.1", timeout=0)
 
             got.append((reachable, platform, asyncio.run(run())))
         assert got == rows
@@ -840,7 +840,7 @@ class TestEnsureTailscaleUp:
                     patch("ai_cli.main.sys.platform", "darwin"),
                     patch("ai_cli.transport.asyncio.sleep", new_callable=AsyncMock),
                 ):
-                    return await _ensure_tailscale_up("100.64." "0.1", timeout=5)
+                    return await _ensure_tailscale_up("100.64." + "0.1", timeout=5)
 
             assert asyncio.run(run()) is True
             opened = any("-gj" in str(c) and "Tailscale" in str(c) for c in open_calls)
@@ -855,7 +855,7 @@ class TestEnsureTailscaleUp:
                 patch("ai_cli.transport.asyncio.sleep", new_callable=AsyncMock),
                 patch("ai_cli.main.time.monotonic", side_effect=[0.0, 0.0, 100.0]),
             ):
-                return await _ensure_tailscale_up("100.64." "0.1", timeout=5)
+                return await _ensure_tailscale_up("100.64." + "0.1", timeout=5)
 
         assert asyncio.run(run()) is False
 

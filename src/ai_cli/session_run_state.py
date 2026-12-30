@@ -624,6 +624,8 @@ def register(name: str, *, recipe: dict, host: str, new_start: bool = False, pro
             boot_argv = (existing.get("boot_recipe") or {}).get("argv")
             if isinstance(boot_argv, list) and boot_argv and existing.get("relaunch_argv") != boot_argv:
                 existing["relaunch_argv"] = list(boot_argv)
+        for key in ("frontend", "t3_thread_id", "t3_project"):
+            existing.pop(key, None)
         existing.setdefault("owning_host", host)
         family = family_for(name, recipe.get("engine"))
         if family:

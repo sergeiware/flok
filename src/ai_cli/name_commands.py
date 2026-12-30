@@ -979,7 +979,7 @@ def find_names_command(
 ) -> None:
     registry = open_registry(read_only=True)
     try:
-        if history_of and isinstance(registry, reg.GitRegistry):
+        if (history_of or state == reg.QUARANTINED) and isinstance(registry, reg.GitRegistry):
             registry = _fleet_database(registry, create=False) or registry
         if history_of:
             rows = registry.history(history_of.lower())
@@ -1169,7 +1169,8 @@ def list_name_candidates_command(repo_alias: str | None, max_length: int | None)
 @click.command(
     "locate-session",
     help="Session names: which host holds a session, whether it is active, and which messaging rung reaches it. "
-    "Also find open T3 threads by title; report unreadable T3 data alongside terminal results.",
+    "T3 launches resolve by stored thread ID, or a unique title and project for older records, and show "
+    "T3 state, worktree and thread send command. Unreadable T3 launches show unknown, never gone.",
 )
 @click.argument("query")
 @click.option("-j", "--json", "as_json", is_flag=True, help="Print one JSON object with row, local, liveness and reach")

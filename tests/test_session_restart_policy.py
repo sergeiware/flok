@@ -113,7 +113,7 @@ def test_given_registered_session_when_checked_then_one_complete_line_is_appende
     doc = json.loads(record_path.read_text(encoding="utf-8"))
     doc["sessions"][0].update(
         exit={"at": "2026-01-01T00:00:00Z", "cause": "manual_exit"},
-        reservation={"status": "reserved", "to" "ken": "example-token"},
+        reservation={"status": "reserved", "to" + "ken": "example-token"},
     )
     record_path.write_text(json.dumps(doc), encoding="utf-8")
     first = policy.decide_restart(SESSION, trigger="terminal_start")

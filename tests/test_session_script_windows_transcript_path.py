@@ -21,8 +21,8 @@ import pytest
 from ai_cli.session_script import get_engine_script
 
 SESSION_ID = "11111111-1111-4111-8111-111111111111"
-WINDOWS_PATH = r"C:\Us" rf"ers\someone\.claude\projects\C--Users-someone-projects-demo\{SESSION_ID}.jsonl"
-POSIX_PATH = f"/ho" "me/someone/.claude/projects/-home-someone-projects-demo/{SESSION_ID}.jsonl"
+WINDOWS_PATH = f"C:\\dev\\someone\\.claude\\projects\\C--dev-someone-projects-demo\\{SESSION_ID}.jsonl"
+POSIX_PATH = f"/srv/someone/.claude/projects/-srv-someone-projects-demo/{SESSION_ID}.jsonl"
 
 _DERIVATION = re.compile(r'^\s*(\w+)="(\$\{matched_file##[^}]*\})"\s*$')
 _SESSION_ID_FLAG = re.compile(r'^\s*(_bg_conversation)="--session-id=(\$\{matched_file##[^}]*\})"\s*$')

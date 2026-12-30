@@ -58,7 +58,7 @@ _needs_a_tmux_host = pytest.mark.skipif(
     sys.platform == "win32",
     reason="tmux cannot host a session on Windows; production chooses bare mode there by policy",
 )
-LIB_DIR = "/ho" "me/user/.local/lib/tmux-appimage/usr/lib"
+LIB_DIR = "/srv/user/.local/lib/tmux-appimage/usr/lib"
 
 
 def _repaired() -> LoaderRepair:
@@ -76,7 +76,7 @@ def _unrepairable() -> LoaderRepair:
         repaired=False,
         missing=(MISSING_LIB,),
         unresolved=(MISSING_LIB,),
-        detail=f"{MISSING_LIB} not found in any of: /ho" "me/user/.local/lib",
+        detail=f"{MISSING_LIB} not found in any of: /srv/user/.local/lib",
     )
 
 
@@ -280,7 +280,7 @@ def fake_tmux(monkeypatch):
     tests/test_tmux_launch_report.py: a second patch over that global can
     restore in an order that leaves the suite's guard installed past the test.
     """
-    state = {"which": "/ho" "me/user/.local/bin/tmux", "client": None, "server": None}
+    state = {"which": "/srv/user/.local/bin/tmux", "client": None, "server": None}
 
     monkeypatch.setattr(tmux_binary.shutil, "which", lambda name: state["which"] if name == "tmux" else None)
 

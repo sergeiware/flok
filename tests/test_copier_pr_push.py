@@ -95,12 +95,12 @@ def test_given_a_pre_push_gate_that_drops_key_named_variables_when_the_update_pr
 
 def test_given_hook_output_with_a_credential_when_the_push_fails_then_the_error_redacts_it(forge):
     root, wt_dir, _ = forge
-    _pre_push_hook(root, "echo 'GH_TOKEN=ghp" "_abcdefghijklmnop1234 refused' >&2\nexit 1\n")
+    _pre_push_hook(root, "echo 'GH_TOKEN=ghp" + "_abcdefghijklmnop1234 refused' >&2\nexit 1\n")
 
     with pytest.raises(RuntimeError) as raised:
         _open_update_pr(wt_dir, "myproject", "https://example.com/project-template.git")
 
-    assert "ghp" "_abcdefghijklmnop1234" not in str(raised.value)
+    assert "ghp" + "_abcdefghijklmnop1234" not in str(raised.value)
     assert "[redacted]" in str(raised.value)
 
 

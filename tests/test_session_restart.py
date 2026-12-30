@@ -1325,7 +1325,7 @@ os._exit(0)
             "old_agent_pid": 101,
             "supervisor_pid": os.getpid(),
             "owner_pid": os.getpid(),
-            "event_completion": {"sec" "ret": "test-secret", "engine_start_time": 1234.5, "launch_id": None},
+            "event_completion": {"sec" + "ret": "test-secret", "engine_start_time": 1234.5, "launch_id": None},
         }
         marker = tmp_path / "binding.launched"
         restart._atomic_json(
@@ -1347,7 +1347,7 @@ os._exit(0)
             json.dumps(
                 {
                     "request_id": request["request_id"],
-                    "sec" "ret": "test-secret",
+                    "sec" + "ret": "test-secret",
                     "replacement_pid": child.pid,
                     "replacement_start_time": birth,
                 }
@@ -1699,7 +1699,7 @@ restart._atomic_json(marker_path, {"request_id": "test-request", "child_pid": os
     "child_start_time": restart.psutil.Process(os.getppid()).create_time()})
 original_object = restart._object
 restart._object = lambda path: original_object(path) if path == marker_path else {
-    "request_id": "test-request", "event_completion": {"port": 12345, "sec" "ret": "test-secret"}}
+    "request_id": "test-request", "event_completion": {"port": 12345, "sec" + "ret": "test-secret"}}
 restart._launch_path = lambda *args: marker_path
 restart._validate_request = lambda *args, **kwargs: None
 def forbidden(*args): raise AssertionError("unexpected polling")
@@ -1747,7 +1747,7 @@ def test_given_windows_spawn_when_receipt_fails_then_terminates_and_reaps_child(
     child = Mock(pid=201)
     connection = MagicMock()
     marker = tmp_path / "test-request.launched"
-    request = {"request_id": "test-request", "event_completion": {"port": 12345, "sec" "ret": "test-secret"}}
+    request = {"request_id": "test-request", "event_completion": {"port": 12345, "sec" + "ret": "test-secret"}}
     launch = {"request_id": "test-request", "child_pid": os.getppid(), "child_start_time": 1234.5}
 
     def process(pid):
@@ -2942,7 +2942,9 @@ def test_given_remote_slot_when_restart_then_remote_resolution_only(world, monke
 
 
 @pytest.mark.parametrize("changed_birth", [False, True])
-def test_given_darwin_refresh_when_revalidated_then_original_program_proof_is_fenced(request, monkeypatch, changed_birth):
+def test_given_darwin_refresh_when_revalidated_then_original_program_proof_is_fenced(
+    request, monkeypatch, changed_birth
+):
     # Model native Windows discovery before the fixture switches to macOS.
     monkeypatch.setattr(
         session_script, "resolve_session_shell", lambda: "bash" if sys.platform == "darwin" else "bash.exe"
@@ -3268,8 +3270,7 @@ def test_given_model_switch_when_latest_main_usage_selected_then_older_and_sidec
 
 def test_given_context_docs_when_window_precedence_described_then_contract_is_explicit():
     root = Path(__file__).resolve().parents[1]
-    plan = next((root / "docs" / "plans").glob("*restart-idle-sessions-plan.md"))
-    for path in (root / "README.md", plan):
+    for path in (root / "README.md",):
         text = " ".join(path.read_text(encoding="utf-8").split())
         for required in (
             "`context_window_tokens` wins",
@@ -3950,10 +3951,8 @@ def test_given_ac_l_5_unfinished_launch_when_final_assessment_reads_then_refuses
 
 def test_given_ac_k_6_ac_l_6_restart_documents_when_wait_contract_checked_then_skipped_passes_are_bounded():
     root = Path(__file__).resolve().parents[1]
-    plan = next((root / "docs" / "plans").glob("*restart-idle-sessions-plan.md")).read_text(encoding="utf-8")
-    criterion = plan.split("- [ ] AC-3.5 When", 1)[1].split("\n\n", 1)[0]
     readme = (root / "README.md").read_text(encoding="utf-8")
-    for document in (criterion, readme):
+    for document in (readme,):
         assert "unreadable or changing transcript" in document
         assert "existing compaction deadline" in document
         assert "settle interval" in document

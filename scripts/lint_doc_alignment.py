@@ -44,8 +44,16 @@ def extract_section(text: str, heading: str) -> str:
 def check_alignment(claude_path: Path, gemini_path: Path) -> int:
     """Compare shared sections between CLAUDE.md and GEMINI.md.
 
-    Returns 0 on success, 1 on any mismatch or missing section.
+    Returns 0 on success or when neither file exists, 1 on any mismatch, missing section or
+    a single missing file.
     """
+    if not claude_path.exists() and not gemini_path.exists():
+        return 0
+    for path in (claude_path, gemini_path):
+        if not path.exists():
+            print(f"ERROR: {path} is missing while the other file exists", file=sys.stderr)
+            return 1
+
     claude_text = claude_path.read_text(encoding="utf-8")
     gemini_text = gemini_path.read_text(encoding="utf-8")
 

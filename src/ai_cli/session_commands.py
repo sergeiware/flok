@@ -876,14 +876,20 @@ def collect_session_rows(
     deduped = _dedupe_rows(enriched)
     from . import t3
 
-    threads, t3_notes = t3.discover(cfg)
+    catalog = [row for row in snapshot.rows.values() if here.matches(str(row.get("machine")))] if snapshot else []
+    threads, t3_names, t3_notes = t3.lookup(cfg, [*runtime_records, *catalog])
+    deduped = [
+        row
+        for row in deduped
+        if not here.matches(row.host) or (row.name not in t3_names and state.canonical_name(row.name) not in t3_names)
+    ]
     notes += t3_notes
     deduped += [
         session_list_view.Row(
             host=local,
-            name=thread["title"],
-            status="running",
-            cause=f"T3 thread {thread['threadId']}",
+            name=thread["name"],
+            status=thread["run_state"],
+            cause=f"T3 thread {thread.get('threadId') or 'unknown'}; {thread['worktree']}; {thread['send']}",
             changed=str(thread.get("updatedAt") or ""),
             relaunch="never",
             client_id="t3",
@@ -928,8 +934,9 @@ def runtime_session_records(doc: dict) -> tuple[list[dict], list[dict]]:
     "-s/--sort-by override the [sessions_list] defaults in config.toml. A table wider than the terminal "
     "splits into column blocks, each holding SESSION. A running record from an earlier boot of this host that tmux and the process "
     "table prove gone shows as stale with cause host_reboot. -j/--json prints this host's records, each with "
-    "earlier_boot_gone. Rows proved gone are marked in the table. Open T3 threads appear by title, "
-    "marked T3, without entering the terminal registry; unreadable T3 data is reported.",
+    "earlier_boot_gone. Rows proved gone are marked in the table. T3 launches appear once, joined by "
+    "stored thread ID, with T3 state, worktree and thread send command. Older records join only by a "
+    "unique title and project. Unreadable T3 launches show unknown, never gone.",
 )
 @click.option("-j", "--json", "as_json", is_flag=True, help="Print this host's registry records as JSON")
 @click.option(
@@ -1060,16 +1067,13 @@ def list_sessions(
     if as_json:
         from . import t3
 
-        threads, notes = t3.discover(cfg)
+        threads, t3_names, notes = t3.lookup(cfg, runtime_records)
         output.raw(
             Untagged.JSON,
             json.dumps(
                 [
-                    *records,
-                    *(
-                        {**row, "name": row["title"], "frontend": "t3", "link": t3.session_link(row["title"], cfg)}
-                        for row in threads
-                    ),
+                    *(row for row in records if row["name"] not in t3_names),
+                    *({**row, "link": t3.session_link(row["title"], cfg)} for row in threads),
                 ]
             ),
         )

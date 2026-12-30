@@ -42,9 +42,9 @@ def _under(root: str, relative: str) -> str:
 
 def test_slugify_cwd():
     """Slugification replaces all non-alphanumeric with hyphens."""
-    assert _slugify_cwd("/ho" "me/user/projects") == "-home-user-projects"
+    assert _slugify_cwd("/srv/user/projects") == "-srv-user-projects"
     assert _slugify_cwd("/mnt/efs/fs-089_abc/projects") == "-mnt-efs-fs-089-abc-projects"
-    assert _slugify_cwd("C:\\Us" "ers\\Name\\repo") == "C--Users-Name-repo"
+    assert _slugify_cwd("C:\\dev\\Name\\repo") == "C--dev-Name-repo"
 
 
 def test_given_transcript_lines_when_rewritten_then_every_string_value_holding_the_old_root_moves():

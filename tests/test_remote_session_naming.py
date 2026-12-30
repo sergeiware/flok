@@ -97,7 +97,13 @@ def test_given_stopped_label_worktree_when_reattached_remotely_then_origin_is_pr
     monkeypatch.setattr(session, "detect_repo_root", lambda: tmp_path)
     snapshot = SimpleNamespace(
         rows={
-            "review": {"kind": "label", "to" "ken": "review", "title": title, "machine": "host-a", "client": "claude-code"}
+            "review": {
+                "kind": "label",
+                "to" + "ken": "review",
+                "title": title,
+                "machine": "host-a",
+                "client": "claude-code",
+            }
         },
         fetched=True,
         holder=lambda name: None,

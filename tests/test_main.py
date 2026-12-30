@@ -1455,7 +1455,12 @@ class TestResolveIsRemote:
         for any AI_HOST other than darwin, which made every ordinary local launch on a Linux
         workstation take the remote branch and create its worktree inside the configured
         main project instead of the repo the user was in."""
-        rows = [(True, "darwin", True), (False, "darwin", False), (False, "my-linux-box", False), (False, "devserver", False)]
+        rows = [
+            (True, "darwin", True),
+            (False, "darwin", False),
+            (False, "my-linux-box", False),
+            (False, "devserver", False),
+        ]
         rows += [(False, "", False), (False, None, False)]
         wrong = []
         for flag, host, expected in rows:

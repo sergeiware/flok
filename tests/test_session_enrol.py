@@ -380,10 +380,7 @@ def test_given_enrolled_remote_session_when_restarted_then_ac_e_7_activation_gat
 def test_given_documentation_when_enrol_checked_then_ac_e_8_command_and_new_criterion_are_present():
     root = Path(__file__).resolve().parents[1]
     assert "ai sessions enrol <name>" in (root / "README.md").read_text(encoding="utf-8")
-    plans = list((root / "docs/plans").glob("*restart-idle-sessions-plan.md"))
-    assert len(plans) == 1
-    plan = plans[0].read_text(encoding="utf-8")
-    assert "AC-2.19" in plan and "ai sessions enrol <name>" in plan
+    assert "ai sessions enrol <name>" in (root / "README.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("failure", ["none", "multiple", "foreign", "dead", "error"])

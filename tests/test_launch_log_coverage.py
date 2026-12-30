@@ -85,7 +85,7 @@ def test_given_a_partial_migration_when_new_is_launched_then_the_refusal_and_ide
 
 
 def test_given_a_locked_worktree_when_new_is_launched_then_the_refusal_and_git_error_are_in_its_launch_log(slot):
-    locked = RuntimeError("fatal: Unable to create '/ho" "me/user/myrepo/.git/index.lock': File exists.")
+    locked = RuntimeError("fatal: Unable to create '/srv/user/myrepo/.git/index.lock': File exists.")
     before = _logs(slot["state"])
 
     code, out, err = _ai(slot, worktree=locked)

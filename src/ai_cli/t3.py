@@ -12,7 +12,7 @@ from pathlib import Path
 
 import portalocker
 
-from . import config, session_model
+from . import config, session_model, session_registry, session_run_state
 from .atomic_file import replace_file
 
 WAIT_MESSAGE = "Wait for the user to provide instructions."
@@ -40,7 +40,7 @@ def _call(arguments: list[str], *, starting: str = "", message: str | None = Non
             input=message,
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=2 if arguments[:2] == ["thread", "list"] else 30,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
@@ -63,7 +63,7 @@ def _call(arguments: list[str], *, starting: str = "", message: str | None = Non
         raise T3Error(unclear if starting else "T3 returned unreadable thread data; use --terminal") from exc
 
 
-def threads(project: Path, *, add_if_missing: bool = False) -> list[dict]:
+def threads(project: Path, *, add_if_missing: bool = False, include_settled: bool = False) -> list[dict]:
     try:
         result = _call(["thread", "list", "--project", str(project)])
     except _UnknownProject:
@@ -78,7 +78,7 @@ def threads(project: Path, *, add_if_missing: bool = False) -> list[dict]:
         for row in result
     ):
         raise T3Error("T3 returned unreadable thread data; use --terminal")
-    return [row for row in result if not row.get("archivedAt") and not row.get("settledAt")]
+    return [row for row in result if not row.get("archivedAt") and (include_settled or not row.get("settledAt"))]
 
 
 def _projects_path() -> Path:
@@ -113,11 +113,11 @@ def remember(project: Path) -> None:
         ) from exc
 
 
-def discover(cfg: dict) -> tuple[list[dict], list[str]]:
+def discover(cfg: dict, *, launches: list[dict] | None = None) -> tuple[list[dict], list[str]]:
     configured = any(
         isinstance(cfg.get(section), dict) and cfg[section].get("frontend") == "t3" for section in ("codex", "claude")
     )
-    if not configured and shutil.which("t3") is None:
+    if not configured and not launches and shutil.which("t3") is None:
         return [], []
     config._registry_entries(cfg)
     projects = []
@@ -128,9 +128,12 @@ def discover(cfg: dict) -> tuple[list[dict], list[str]]:
         notes.append("T3 remembered projects cannot be read; retry launches in the missing projects to record them.")
     projects.extend(config._project_root(Path(root)) for root in cfg.get("project_registry", {}))
     projects.append(config._project_root(Path.cwd()))
+    projects.extend(Path(row["t3_project"]) for row in launches or [] if row.get("t3_project"))
     projects = {os.path.normcase(str(project)): project for project in projects}
     with ThreadPoolExecutor(max_workers=4) as workers:
-        pending = {project: workers.submit(threads, project) for project in sorted(projects.values())}
+        pending = {
+            project: workers.submit(threads, project, include_settled=True) for project in sorted(projects.values())
+        }
         for project, future in pending.items():
             try:
                 found.extend({**row, "project": str(project)} for row in future.result())
@@ -233,3 +236,105 @@ def describe(thread: dict, cfg: dict | None = None) -> str:
     if link:
         return f"{thread['title']} [T3] thread {thread['threadId']}; open {link}"
     return f"{thread['title']} [T3] thread {thread['threadId']}; open T3 Code and select this title."
+
+
+def record_launch(name: str, project: Path, thread: dict) -> None:
+    def change(doc):
+        record = next((row for row in doc["sessions"] if row.get("kind") == "local" and row.get("name") == name), None)
+        if record is None:
+            record = session_registry._new_record(
+                kind="local",
+                name=name,
+                relaunch_argv=[],
+                cwd=str(project),
+                remote=None,
+                iterm2=None,
+                launcher_pid=None,
+            )
+            doc["sessions"].append(record)
+        values = {"frontend": "t3", "t3_thread_id": thread["threadId"], "t3_project": str(project), "relaunch": "never"}
+        changed = any(record.get(key) != value for key, value in values.items())
+        record.update(values)
+        return changed
+
+    try:
+        session_registry._mutate(change, timeout=2)
+    except (OSError, session_registry.RegistryError, portalocker.LockException) as exc:
+        raise T3Error(
+            "T3 thread exists but its launch record could not be saved; retry this launch to repair it"
+        ) from exc
+
+
+def reading(thread: dict) -> dict:
+    identifier = thread.get("threadId")
+    return {
+        **thread,
+        "frontend": "t3",
+        "run_state": "unknown"
+        if thread.get("unreadable")
+        else "settled"
+        if thread.get("settledAt") or thread.get("status") == "settled"
+        else "running",
+        "worktree": None
+        if thread.get("unreadable")
+        else thread.get("worktreePath") or thread.get("worktree") or thread.get("project"),
+        "send": f't3 thread send {identifier} "text"' if identifier else "",
+    }
+
+
+def lookup(cfg: dict, records: list[dict]) -> tuple[list[dict], set[str], list[str]]:
+    threads, notes = discover(cfg, launches=[row for row in records if row.get("frontend") == "t3"])
+    joined, consumed, names = [], set(), set()
+    seen = {
+        session_run_state.canonical_name(row["name"])
+        for row in records
+        if row.get("boot_recipe") and row.get("run_state") != "exited" and row.get("frontend") != "t3"
+    }
+    for record in records:
+        if record.get("kind") not in (None, "local", "session", "label"):
+            continue
+        name = record.get("title") or record.get("name") or ""
+        title = record.get("title") or session_run_state.canonical_name(name)
+        project = record.get("t3_project") or record.get("cwd") or (record.get("boot_recipe") or {}).get("cwd")
+        if not project and record.get("repo"):
+            project = str(config.projects_dir_from(cfg) / record["repo"])
+        project = os.path.normcase(str(config._project_root(Path(project)))) if project else ""
+        if title in seen:
+            continue
+        identifier = record.get("t3_thread_id")
+        candidates = [
+            row
+            for row in threads
+            if (
+                row["threadId"] == identifier
+                if identifier
+                else row["title"] == title and os.path.normcase(row["project"]) == project
+            )
+        ]
+        if len(candidates) == 1:
+            seen.add(title)
+            thread = candidates[0]
+            consumed.add((thread["project"], thread["threadId"]))
+            joined.append(reading({**thread, "name": title, "launch_name": name}))
+            names.update((name, title))
+        elif record.get("frontend") == "t3" or len(candidates) > 1:
+            seen.add(title)
+            reason = "ambiguous T3 title and project" if len(candidates) > 1 else "T3 cannot be read for this launch"
+            notes.append(f"{title}: {reason}")
+            joined.append(
+                reading(
+                    {
+                        "title": title,
+                        "name": title,
+                        "launch_name": name,
+                        "threadId": identifier,
+                        "project": project,
+                        "unreadable": True,
+                    }
+                )
+            )
+            names.update((name, title))
+    joined.extend(
+        reading({**row, "name": row["title"]}) for row in threads if (row["project"], row["threadId"]) not in consumed
+    )
+    return joined, names, notes

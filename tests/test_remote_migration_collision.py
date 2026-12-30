@@ -170,7 +170,7 @@ def test_given_a_remote_migration_refusal_when_transport_ends_then_cli_reports_o
 ):
     reason = (
         "migrate: Error: both project directories exist; reconcile them, then run "
-        "`ai migrate-session session-1 session-2 --finish -r /ho" "me/user/myproject`"
+        "`ai migrate-session session-1 session-2 --finish -r /srv/user/myproject`"
     )
     remote_ai = tmp_path / "ai"
     remote_ai.write_text(

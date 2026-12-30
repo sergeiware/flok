@@ -60,7 +60,7 @@ def _proc(pid, cmdline, *, terminal=None, name="python3.12", user=_USER, cwd="/w
 
 
 def _launcher(pid, *args, terminal="/dev/ttys021"):
-    return _proc(pid, ["/tools/bin/python", "/ho" "me/bin/ai", "c", *args], terminal=terminal)
+    return _proc(pid, ["/tools/bin/python", "/srv/bin/ai", "c", *args], terminal=terminal)
 
 
 def _resolve(name):

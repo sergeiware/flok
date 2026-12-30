@@ -28,7 +28,7 @@ DIAGNOSTIC = ".local/state/ai-cli-utils/transport-errors/refused.stderr"
 REFUSAL = (
     "[remote host-a] [launch] migrate: Error: refusing to launch session-2: "
     "the migration session-1 -> session-2 is partial; finish it with "
-    "`ai migrate-session session-1 session-2 --finish -r /ho" "me/user/myproject`, then launch again"
+    "`ai migrate-session session-1 session-2 --finish -r /srv/user/myproject`, then launch again"
 )
 CLEANUP_CMD = ["ai", "internal", "cleanup-session-files", "c-r-session-1"]
 MOSH_ARGS = ["mosh", "dev@server.example.com", "--", "bash", "-l", "-c", "ai c"]
@@ -180,7 +180,7 @@ def test_given_ssh_remote_refusal_under_transport_loop_when_remote_exits_78_then
     log_text = log_path.read_text(encoding="utf-8")
     assert code == transport.REMOTE_LAUNCH_REFUSED_EXIT
     assert "refusing to launch session-2" in err
-    assert "ai migrate-session session-1 session-2 --finish -r /ho" "me/user/myproject" in err
+    assert "ai migrate-session session-1 session-2 --finish -r /srv/user/myproject" in err
     assert "refused to launch" in err.lower()
     assert "refusing to launch session-2" in log_text
     assert "refused to launch" in log_text.lower()

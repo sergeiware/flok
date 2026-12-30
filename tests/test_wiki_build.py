@@ -268,7 +268,7 @@ def test_given_the_repository_when_the_wiki_is_built_then_every_tracked_file_is_
     assert published & set(result.excluded) == set()
     assert docs_artifacts <= published
     assert "docs/reference/iterm2-defaults.toml" in docs_artifacts
-    assert any(p.startswith("docs/audits/") and p.endswith(".jsonl") for p in docs_artifacts)
+    assert any(p.startswith("docs/reference/") for p in docs_artifacts)
     assert {"LICENSE", ".env.example"} <= published
     assert all(not p.endswith(".md") and not p.startswith("docs/") for p in result.excluded)
 

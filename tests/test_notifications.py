@@ -446,7 +446,7 @@ class TestUrlDeepLinks:
         assert results[0].error and "url_schemes" in results[0].error
 
     def test_given_a_windows_app_id_when_sending_then_the_interactable_toaster_uses_that_aumid(self, wire):
-        _send("win32", {"windows": {"app" "_id": "Example.App"}}, url=_LINK)
+        _send("win32", {"windows": {"app" + "_id": "Example.App"}}, url=_LINK)
 
         assert wire.toasts.toasters == [("InteractableWindowsToaster", "ai-cli-utils", "Example.App")]
         assert [t.launch_action for t in wire.toasts.shown] == [_LINK]

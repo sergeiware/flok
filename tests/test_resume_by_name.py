@@ -160,7 +160,7 @@ PARENT_AGENT_IDENTITY = {
     "CLAUDE_CODE_SESSION_NAME": "parent-session",
     "CLAUDE_CODE_SESSION_ATTENDED": "1",
     "CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/parent.sock",
-    "CLAUDE_CODE_MESSAGING_TOK" "EN": "parent-" "val",
+    "CLAUDE_CODE_MESSAGING_TOK" + "EN": "parent-" + "val",
     "CLAUDE_CODE_TMUX_SESSION": "c-parent",
     "AI_HARNESS_SESSION_ID": "00000000-0000-0000-0000-000000000002",
     "BEADS_ACTOR": "parent-session",

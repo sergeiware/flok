@@ -55,9 +55,6 @@ source = "docs/iterm2-persistence.md"
 name = "How It Works"
 source = "docs/architecture.md"
 
-[[page]]
-name = "Architecture"
-source = "docs/designs/architecture.md"
 
 [[page]]
 name = "Design Standard"
@@ -88,34 +85,6 @@ source = ".env.example"
 [[group]]
 name = "Guides"
 glob = "docs/guides/**/*.md"
-
-[[group]]
-name = "Tools"
-glob = "docs/tools/**/*.md"
-
-[[group]]
-name = "Design documents"
-glob = "docs/designs/**/*.md"
-
-[[group]]
-name = "Plans"
-glob = "docs/plans/**/*.md"
-
-[[group]]
-name = "Research"
-glob = "docs/research/**/*.md"
-
-[[group]]
-name = "Audits"
-glob = "docs/audits/**/*.md"
-
-[[group]]
-name = "Bug write-ups"
-glob = "docs/bugs/**/*.md"
-
-[[group]]
-name = "Procedures"
-glob = "docs/procedures/**/*.md"
 
 [[group]]
 name = "Reference"
@@ -222,10 +191,6 @@ reason = "Markdown linter configuration dotfile"
 [[exclude]]
 pattern = ".python-version"
 reason = "Interpreter version pin"
-
-[[exclude]]
-pattern = ".beads/**"
-reason = "Task tracker data files"
 
 [[exclude]]
 pattern = "assets/**"

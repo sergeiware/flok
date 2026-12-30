@@ -159,7 +159,7 @@ def test_given_a_non_tty_stream_when_reported_then_no_escape_sequence_reaches_it
     reporter = LaunchReporter(stream=stream)
     reporter.start(engine="Claude Code", mode="local, tmux")
     with reporter.phase("worktree", "creating isolated worktree") as phase:
-        phase.outcome("created /ho" "me/user/src/myproject/.worktrees/c-myproject-1")
+        phase.outcome("created /srv/user/src/myproject/.worktrees/c-myproject-1")
     reporter.warning("worktree", "something to know")
     reporter.error("worktree", "something went wrong")
     reporter.handoff(engine="Claude Code", session="c-myproject-1")
@@ -169,7 +169,7 @@ def test_given_a_non_tty_stream_when_reported_then_no_escape_sequence_reaches_it
     assert out.splitlines() == [
         "[launch] start: Starting Claude Code session (local, tmux)",
         "[launch] worktree: creating isolated worktree",
-        "[launch] worktree: created /ho" "me/user/src/myproject/.worktrees/c-myproject-1",
+        "[launch] worktree: created /srv/user/src/myproject/.worktrees/c-myproject-1",
         "[launch] worktree: Warning: something to know",
         "[launch] worktree: Error: something went wrong",
         "[launch] handoff: ready, handing off to Claude Code (c-myproject-1)",

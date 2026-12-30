@@ -55,8 +55,8 @@ def test_given_projects_dirs_when_finding_copier_projects_then_only_template_ans
     layouts = {
         "empty": {},
         "mixed": {
-            "alpha": "_src_path: /ho" "me/user/projects/project-template\n",
-            "beta": "_src_path: /ho" "me/user/projects/other-template\n",
+            "alpha": "_src_path: /srv/user/projects/project-template\n",
+            "beta": "_src_path: /srv/user/projects/other-template\n",
             "broken": ": : invalid yaml :::\n",
             "no-src": "project_name: foo\n",
         },

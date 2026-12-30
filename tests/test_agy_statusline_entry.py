@@ -31,7 +31,7 @@ def _sample_payload(now: datetime) -> dict[str, object]:
         "session_id": "test-session-1",
         "agent_state": "working",
         "model": "gemini",
-        "cwd": "/ho" "me/user/myproject",
+        "cwd": "/srv/user/myproject",
         "quota": {
             "gemini-weekly": {
                 "remaining_fraction": 0.75,

@@ -848,7 +848,7 @@ def test_given_leaked_and_unrelated_processes_when_sessionfinish_runs_then_reaps
     unrelated_env = {k: v for k, v in os.environ.items() if k != suite_conftest._PYTEST_RUN_MARKER_ENV}
 
     leaked = spawn_owned(
-        [sys.executable, "-c", _PARENT_WITH_CHILD, "--secret-" "token=TOPSECRETVALUE"],
+        [sys.executable, "-c", _PARENT_WITH_CHILD, "--secret-" + "token=TOPSECRETVALUE"],
         cwd=str(leak_dir),
         env=owned_env,
         stdout=subprocess.PIPE,
@@ -1014,7 +1014,7 @@ def test_given_secret_in_argv0_and_unconfirmed_target_when_formatting_failure_me
         processes=[
             {
                 "pid": 9004242,
-                "cmdline": [secret_argv0, "--api-" "key=SECRET_ARG1"],
+                "cmdline": [secret_argv0, "--api-" + "key=SECRET_ARG1"],
                 "cwd": str(tmp_path),
                 "status": psutil.STATUS_RUNNING,
                 "create_time": 1005.0,
@@ -1036,7 +1036,7 @@ def test_given_secret_in_argv0_and_unconfirmed_target_when_formatting_failure_me
     assert "unconfirmed (access denied during reap): 9004242" in msg
 
     circusd_msg = suite_conftest.circusd_leak_failure_message(
-        [(5151, ["circusd", "--tok" "en=SECRET_CIRCUSD", str(tmp_path / "circus.ini")])],
+        [(5151, ["circusd", "--tok" + "en=SECRET_CIRCUSD", str(tmp_path / "circus.ini")])],
         outcome=ReapOutcome(survivors=[], unconfirmed=[SimpleNamespace(pid=5151)]),  # type: ignore[list-item]
     )
     assert circusd_msg is not None
@@ -2677,7 +2677,7 @@ def test_given_leaked_process_without_pytest_current_test_when_cwd_is_under_test
                 "create_time": 1005.0,
                 "environ": {
                     suite_conftest._PYTEST_RUN_MARKER_ENV: "aipt-owner-2",
-                    "PYTEST_CURRENT_TEST": "tests/t.py::test_x[--api-" "key=SECRET_VAL] (call)",
+                    "PYTEST_CURRENT_TEST": "tests/t.py::test_x[--api-" + "key=SECRET_VAL] (call)",
                 },
             }
         ],

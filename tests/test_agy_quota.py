@@ -44,7 +44,7 @@ def _sample_agy_payload(
     if extra_buckets:
         buckets.update(extra_buckets)
     return {
-        "cwd": "/ho" "me/user/myproject/.worktrees/myproject-wt-1",
+        "cwd": "/srv/user/myproject/.worktrees/myproject-wt-1",
         "session_id": "12345678-abcd-4ef0-8123-456789abcdef",
         "conversation_id": "12345678-abcd-4ef0-8123-456789abcdef",
         "model": {
@@ -53,8 +53,8 @@ def _sample_agy_payload(
             "effort": "medium",
         },
         "workspace": {
-            "current_dir": "/ho" "me/user/myproject/.worktrees/myproject-wt-1",
-            "project_dir": "/ho" "me/user/myproject/.worktrees/myproject-wt-1",
+            "current_dir": "/srv/user/myproject/.worktrees/myproject-wt-1",
+            "project_dir": "/srv/user/myproject/.worktrees/myproject-wt-1",
         },
         "version": "1.5.14",
         "context_window": {
@@ -213,10 +213,10 @@ def test_given_agy_statusline_cli_when_invoked_with_stdin_then_persists_and_outp
         reset_time=(now + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         reset_in_seconds=5 * 86400,
     )
-    payload["cwd"] = "/ho" "me/user/repo-alpha/.worktrees/session-wt-1"
+    payload["cwd"] = "/srv/user/repo-alpha/.worktrees/session-wt-1"
     payload["workspace"] = {
-        "current_dir": "/ho" "me/user/repo-alpha/.worktrees/session-wt-1",
-        "project_dir": "/ho" "me/user/repo-alpha/.worktrees/session-wt-1",
+        "current_dir": "/srv/user/repo-alpha/.worktrees/session-wt-1",
+        "project_dir": "/srv/user/repo-alpha/.worktrees/session-wt-1",
     }
 
     result = CliRunner().invoke(
@@ -545,7 +545,7 @@ def test_given_no_session_name_and_malformed_stdin_when_render_title_runs_then_f
     res_wt = CliRunner().invoke(
         _cli_group,
         ["sessions", "render-title"],
-        input=json.dumps({"agent_state": "working", "cwd": "/ho" "me/user/myproject/.worktrees/myproject-wt-1"}),
+        input=json.dumps({"agent_state": "working", "cwd": "/srv/user/myproject/.worktrees/myproject-wt-1"}),
     )
     assert res_wt.exit_code == 0, res_wt.output
     assert res_wt.stdout.strip() == "▶ myproject-wt-1"
@@ -594,7 +594,7 @@ def test_given_session_env_and_client_flags_when_rendered_then_session_and_plan_
     cfg_path = tmp_path / "statusline-config.json"
     monkeypatch.setenv("AI_SESSION_NAME", "demo-session-7")
     payload = _sample_agy_payload(remaining_fraction=0.80)
-    payload["cwd"] = "/ho" "me/user/repo-alpha/.worktrees/wt-ignored"
+    payload["cwd"] = "/srv/user/repo-alpha/.worktrees/wt-ignored"
     payload["workspace"] = {"current_dir": payload["cwd"], "project_dir": payload["cwd"]}
 
     default_line = _strip_ansi(

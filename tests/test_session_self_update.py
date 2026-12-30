@@ -93,7 +93,7 @@ def test_write_stable_script_regenerates_from_metadata(monkeypatch, tmp_path):
     state.mkdir(parents=True)
     owner = tmp_path / "myproject"
     owner.mkdir()
-    (owner / "pyproject.toml").write_text('[tool.ai-cli]\ntask_prefix = "job"\n')
+    (owner / "pyproject.toml").write_text('[tool.ai-cli]\ntask_prefix = "task"\n')
     meta = {
         "engine": "c",
         "ai_name": "task-1",

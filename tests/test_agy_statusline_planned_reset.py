@@ -27,7 +27,7 @@ def _strip_ansi(text: str) -> str:
 def _sample_payload(now: datetime, *, remaining_fraction: float = 0.75) -> dict:
     reset_dt = now + timedelta(days=4)
     return {
-        "cwd": "/ho" "me/user/myproject/.worktrees/session-1",
+        "cwd": "/srv/user/myproject/.worktrees/session-1",
         "session_id": "11111111-2222-4333-8444-555555555555",
         "model": {
             "id": "Gemini 4 Argon (Medium)",
@@ -35,8 +35,8 @@ def _sample_payload(now: datetime, *, remaining_fraction: float = 0.75) -> dict:
             "effort": "medium",
         },
         "workspace": {
-            "current_dir": "/ho" "me/user/myproject/.worktrees/session-1",
-            "project_dir": "/ho" "me/user/myproject/.worktrees/session-1",
+            "current_dir": "/srv/user/myproject/.worktrees/session-1",
+            "project_dir": "/srv/user/myproject/.worktrees/session-1",
         },
         "context_window": {"used_percentage": 14.0},
         "quota": {

@@ -33,7 +33,7 @@ def test_given_tmux_on_path_or_not_when_probed_then_present_and_runs_are_separat
         (None, _completed(), False, False, False),
         ("/usr/bin/tmux", _completed(), True, True, True),
         (
-            "/ho" "me/u/.local/bin/tmux",
+            "/srv/u/.local/bin/tmux",
             _completed(returncode=127, stdout="", stderr="libutempter.so.0"),
             True,
             False,

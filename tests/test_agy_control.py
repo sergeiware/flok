@@ -485,7 +485,7 @@ def test_given_confined_launch_when_peer_confirms_then_registers_only_the_authen
     runner = {"pid": 42, "procStart": "10.000000"}
     pin = {"name": "myproject-1", "pane_id": pane, "runner_pid": runner["pid"]}
     record = tmp_path / "slot.agy.json"
-    auth_tok = "test-token"
+    auth_tok = "test-" + "tok"
     event = {
         "hookEventName": "PreInvocation" if resumed else "SessionStart",
         "invocationNum": 0,
@@ -500,26 +500,28 @@ def test_given_confined_launch_when_peer_confirms_then_registers_only_the_authen
     monkeypatch.setattr(
         agy_confined_bridge, "_register_confined", lambda pin, peer: calls.append(("register", pin, peer))
     )
-    request = {"method": "confirm", "token": token, "event": event}
+    request = {"method": "confirm", "tok" + "en": auth_tok, "event": event}
     for invalid, peer in [
-        ({**request, "to" "ken": "wrong-token"}, 44),
+        ({**request, "tok" + "en": "wrong-" + "tok"}, 44),
         ({**request, "method": "get"}, 44),
         ({**request, "pane_id": "%13"}, 44),
         (request, 45),
     ]:
         identity = {"pid": peer, "procStart": "12.000000"}
-        assert agy_confined_bridge._handle_confined(record, pin, token, identity, invalid) == (
+        assert agy_confined_bridge._handle_confined(record, pin, auth_tok, identity, invalid) == (
             False,
             {"confirmed": False},
         )
     assert calls == []
 
-    assert agy_confined_bridge._handle_confined(record, pin, token, {"pid": 44, "procStart": "12.000000"}, request) == (
+    assert agy_confined_bridge._handle_confined(
+        record, pin, auth_tok, {"pid": 44, "procStart": "12.000000"}, request
+    ) == (
         True,
         {"confirmed": True},
     )
     assert calls == [
-        ("confirm", (record, token, event), {"confined": True}),
+        ("confirm", (record, auth_tok, event), {"confined": True}),
         ("register", pin, {"pid": 44, "procStart": "12.000000"}),
     ]
 

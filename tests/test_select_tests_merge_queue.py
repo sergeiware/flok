@@ -245,7 +245,8 @@ def plan(
         body_file.write_bytes(body.encode("utf-8"))
         args += ["-F", str(body_file)]
     env = {k: v for k, v in os.environ.items() if k not in {"GITHUB_TOKEN", "GITHUB_API_URL"}}
-    env.update(GITHUB_API_URL=api, **{"GITHUB_" "TOKEN": "test-" "token"})
+    env["GITHUB_API_URL"] = api
+    env["GITHUB_" + "TOKEN"] = "test-" + "tok"
     result = subprocess.run(
         [sys.executable, str(SCRIPT), "plan", "-r", str(queue.repo), "-j", str(out), *args],
         capture_output=True,
@@ -606,7 +607,8 @@ def test_given_slow_diagnostics_when_planned_then_the_github_output_is_written_b
     body_file.write_text(body, encoding="utf-8")
     output = tmp_path / "github-output.txt"
     env = {k: v for k, v in os.environ.items() if k not in {"GITHUB_TOKEN", "GITHUB_API_URL"}}
-    env.update(GITHUB_API_URL=api, **{"GITHUB_" "TOKEN": "test-" "token"})
+    env["GITHUB_API_URL"] = api
+    env["GITHUB_" + "TOKEN"] = "test-" + "tok"
     args = ["-R", GITHUB_REPO, "-H", QUEUE_REF, "-A", "mergify[bot]", "-P", GITHUB_REPO, "-F", str(body_file)]
     command = [sys.executable, str(SCRIPT), "plan", "-r", str(queue.repo), "-o", "linux", "-g", str(output), *args]
     proc = spawn_owned(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)

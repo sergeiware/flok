@@ -38,7 +38,7 @@ def test_given_inflight_launch_when_prepared_then_writer_decision_table_is_enfor
     worktree, _, record = collision
     doc = json.loads(record.read_text())
     doc["in_flight"] = {
-        "to" "ken": "old-token",
+        "to" + "ken": "old-token",
         "writer": {"pid": 12345, "backend": "procfs", "start_time": 100},
         "launched_at": "2026-11-21T00:00:00+00:00",
         "client_version": "0.169.0",

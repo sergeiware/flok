@@ -1094,9 +1094,9 @@ def test_given_a_child_body_with_a_launch_log_when_the_agent_starts_then_its_env
 @pytest.mark.parametrize(
     ("platform", "text", "expected"),
     [
-        ("win32", "/c/Us" "ers/user/myproject/.worktrees/myproject-1", "c:/Us" "ers/user/myproject/.worktrees/myproject-1"),
+        ("win32", "/c/dev/myproject/.worktrees/myproject-1", "c:/dev/myproject/.worktrees/myproject-1"),
         ("win32", "/D/work", "D:/work"),
-        ("win32", "C:/Us" "ers/user/myproject", "C:/Us" "ers/user/myproject"),
+        ("win32", "C:/dev/user/myproject", "C:/dev/user/myproject"),
         ("linux", "/c/Users/user/myproject", "/c/Users/user/myproject"),
         ("darwin", "/c/Users/user/myproject", "/c/Users/user/myproject"),
     ],

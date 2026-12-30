@@ -65,7 +65,10 @@ def test_given_the_readme_windows_section_when_read_then_it_shows_how_to_registe
     settings = [tomllib.loads(block) for block in _fences(section, "toml")]
 
     assert re.search(r"register_hkey_aumid --app_id \S+ --name ", commands)
-    assert any("notifications" in s and "windows" in s["notifications"] and "app_id" in s["notifications"]["windows"] for s in settings)
+    assert any(
+        "notifications" in s and "windows" in s["notifications"] and "app_id" in s["notifications"]["windows"]
+        for s in settings
+    )
 
 
 def test_given_the_readme_windows_section_when_read_then_it_says_the_bus_defaults_to_the_local_sqlite_backend():

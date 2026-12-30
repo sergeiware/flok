@@ -55,9 +55,9 @@ def test_given_projects_dirs_on_disk_when_finding_a_project_then_it_is_always_th
 
 def test_given_a_cwd_when_naming_the_current_project_then_a_worktree_maps_to_its_project():
     rows = [
-        ("/ho" "me/user/projects/myapp", "myapp"),
-        ("/ho" "me/user/projects/myproject/.worktrees/session-2", "myproject"),
-        ("/ho" "me/user/projects/myapp/.worktrees/feature-1", "myapp"),
+        ("/srv/user/projects/myapp", "myapp"),
+        ("/srv/user/projects/myproject/.worktrees/session-2", "myproject"),
+        ("/srv/user/projects/myapp/.worktrees/feature-1", "myapp"),
     ]
     wrong = []
     for cwd, expected in rows:
@@ -80,8 +80,8 @@ class TestProjectHelpers:
 
     def test_given_main_project_name_or_none_when_resolving_its_dir_then_path_or_none(self):
         with patch("ai_cli.config._get_main_project_name", return_value="myproject"):
-            with patch("ai_cli.config._find_project_dir", return_value=Path("/ho" "me/u/projects/myproject")):
-                assert _get_main_project_dir() == Path("/ho" "me/u/projects/myproject")
+            with patch("ai_cli.config._find_project_dir", return_value=Path("/srv/u/projects/myproject")):
+                assert _get_main_project_dir() == Path("/srv/u/projects/myproject")
         with patch("ai_cli.config._get_main_project_name", return_value=None):
             assert _get_main_project_dir() is None
         with patch("ai_cli.config.load_config", side_effect=RuntimeError("broken")):

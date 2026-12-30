@@ -1935,7 +1935,7 @@ boot = false
 ## This section was renamed; if your own config.toml has a filled-in predecessor
 ## section for it, see the CHANGELOG [Unreleased] entry for the old header name.
 # api_url = "https://usage.example.com"
-# key = "<your-api-key>"
+# api_key = ""
 
 [dolt_server]
 ## Explicit path to scripts/dolt_server.py, the optional local Dolt sql-server
