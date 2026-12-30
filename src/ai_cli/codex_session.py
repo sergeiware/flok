@@ -313,6 +313,7 @@ def prepare(
     client_version: str,
     start_fresh: str | None = None,
     name: str | None = None,
+    expected_thread: str | None = None,
 ) -> tuple[str, str, str, str]:
     """Reserve this process's launch while preserving committed identity.
 
@@ -323,6 +324,8 @@ def prepare(
     """
     if start_fresh is not None and start_fresh != slot:
         raise IdentityError("start-fresh session does not match this launch")
+    if expected_thread is not None and not _thread_id(expected_thread):
+        raise IdentityError("pinned Codex thread identity is invalid")
     path = path.absolute()
     if "\n" in str(path) or "\r" in str(path):
         raise IdentityError("Codex slot path cannot be represented in the launcher reply")
@@ -379,6 +382,8 @@ def prepare(
                 "execution_mode": "interactive",
                 "route": route,
             }
+        if expected_thread is not None and target != expected_thread:
+            raise IdentityError("pinned Codex thread is not the selected resume target")
         doc["in_flight"] = {
             "token": secrets.token_hex(16),
             "writer": _writer(),
