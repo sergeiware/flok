@@ -62,8 +62,8 @@ class Gate:
         self._to_client = to_client
         self._to_daemon = to_daemon
         self._prefix = f"view-{uuid.uuid4()}-"
-        self._listing: dict[str, tuple[object, str]] = {}
-        """Own request id to the client's request id and the page cursor it asked for."""
+        self._listing: dict[str, tuple[object, frozenset[str]]] = {}
+        """Own request id to the client request id and cursors already visited."""
 
     def _own(self, params: object) -> bool:
         thread = self._thread()
@@ -72,9 +72,9 @@ class Gate:
     async def _refuse(self, request_id: object, reason: str) -> None:
         await self._to_client({"id": request_id, "error": {"code": REFUSED, "message": reason}})
 
-    async def _list(self, request_id: object, cursor: str = "") -> None:
+    async def _list(self, request_id: object, cursor: str = "", seen: frozenset[str] = frozenset()) -> None:
         own = f"{self._prefix}{len(self._listing)}-{uuid.uuid4()}"
-        self._listing[own] = (request_id, cursor)
+        self._listing[own] = (request_id, seen)
         params: dict = {"limit": 100, **({"cursor": cursor} if cursor else {})}
         await self._to_daemon({"id": own, "method": "thread/loaded/list", "params": params})
 
@@ -105,20 +105,22 @@ class Gate:
         if listing is None:
             await self._to_client(frame)
             return
-        request_id, asked = listing
+        request_id, seen = listing
         page = frame.get("result")
         data = page.get("data") if isinstance(page, dict) else None
-        if not isinstance(page, dict) or not isinstance(data, list):
+        if not isinstance(page, dict) or not isinstance(data, list) or any(not isinstance(item, str) for item in data):
             await self._refuse(request_id, "the daemon's loaded thread list could not be read")
             return
         thread, cursor = self._thread(), page.get("nextCursor")
-        if thread in data or not cursor:
+        if cursor is not None and not isinstance(cursor, str):
+            await self._refuse(request_id, "the daemon's loaded thread cursor is invalid")
+        elif thread in data or cursor is None or cursor == "":
             found = [thread] if thread in data else []
             await self._to_client({"id": request_id, "result": {"data": found, "nextCursor": None}})
-        elif cursor == asked:
+        elif cursor in seen:
             await self._refuse(request_id, "the daemon's loaded thread list does not end")
         else:
-            await self._list(request_id, cursor)
+            await self._list(request_id, cursor, seen | {cursor})
 
 
 def application(daemon: Path, thread: Callable[[], str | None]):

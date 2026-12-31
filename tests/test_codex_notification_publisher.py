@@ -445,6 +445,23 @@ def _reset_logs(world) -> None:
         record.unlink()
 
 
+def _seed_registry(state_dir: Path, generation: str) -> None:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    registry = {
+        "schema": 2,
+        "sessions": [
+            {
+                "kind": "local",
+                "name": SESSION,
+                "generation": generation,
+                "run_state": "running",
+                "boot_recipe": {"engine": "cx", "options": {"codex_headless": False}},
+            }
+        ],
+    }
+    (state_dir / "iterm2-sessions.json").write_text(json.dumps(registry), encoding="utf-8")
+
+
 def _launch(
     world,
     *,
@@ -459,6 +476,7 @@ def _launch(
     _reset_logs(world)
     wrapper_file = tmp / "wrapper.pid"
     state_dir = tmp / "state" / "ai-cli-utils"
+    _seed_registry(state_dir, generation)
     harness = tmp / "dispatch.sh"
     harness.write_text(
         f"""

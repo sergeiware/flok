@@ -21,6 +21,30 @@ from ai_cli.codex_control import contract, request
 THREAD = "11111111-2222-4333-8444-555555555555"
 
 
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (codex_session.IdentityError("private input"), "launch identity or thread did not match"),
+        (ValueError("live control confirmation refused"), "control bridge refused confirmation"),
+        (OSError("private input"), "slot or control bridge was inaccessible"),
+        (RuntimeError("private input"), "confirmation could not be validated"),
+    ],
+)
+def test_confirmation_reports_safe_failure_category(monkeypatch, capsys, failure, reason):
+    monkeypatch.setenv(codex_session.SLOT_RECORD_ENV, "/tmp/slot")
+    monkeypatch.setenv(codex_session.LAUNCH_TOKEN_ENV, "launch")
+    monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
+
+    def refuse(*_args):
+        raise failure
+
+    monkeypatch.setattr(codex_session, "confirm", refuse)
+    assert codex_session.confirm_from_environment([]) == 1
+    error = capsys.readouterr().err
+    assert reason in error
+    assert "private input" not in error
+
+
 @pytest.fixture
 def slot(tmp_path, monkeypatch):
     home = tmp_path / "home"

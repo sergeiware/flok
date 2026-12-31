@@ -1909,8 +1909,8 @@ def get_engine_script(
       fi
     # END RUN STATE
       if [[ -n "$_ai_launch_log" || -n "${{{AGENT_DIAGNOSTIC_ENV}:-}}" ]]; then
-        {shlex.quote(sys.executable)} -c 'import sys; from ai_cli.launch_logging import record_shell_agent_exit; record_shell_agent_exit(*sys.argv[1:])' \
-          "$_ai_launch_log" "$ai_name" "$engine" "$agent_exit_code" "$agent_elapsed" ||
+        ( trap '' INT; {shlex.quote(sys.executable)} -c 'import sys; from ai_cli.launch_logging import record_shell_agent_exit; record_shell_agent_exit(*sys.argv[1:])' \
+          "$_ai_launch_log" "$ai_name" "$engine" "$agent_exit_code" "$agent_elapsed" ) ||
           _ai_emit warning exit "$ai_name: agent exited with status $agent_exit_code after ${{agent_elapsed}}s"
       fi
     # END LAUNCH DIAGNOSTICS

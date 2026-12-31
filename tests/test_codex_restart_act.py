@@ -7,12 +7,36 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from click.testing import CliRunner
 
 from ai_cli import session_registry
 from ai_cli import session_restart as restart
 from ai_cli.process_probe import ProcessIdentity
 
 _REAL_INSTALLED_VERSION = restart.codex_installed_version
+
+
+def test_restart_headless_flag_reaches_the_restart_action(monkeypatch):
+    from ai_cli.main import _cli_group
+
+    seen = []
+
+    def action(target, **options):
+        seen.append((target, options))
+        return restart._report("ready")
+
+    monkeypatch.setattr(restart, "restart", action)
+    result = CliRunner().invoke(_cli_group, ["--restart-headless", "-Y", "cx-example"])
+    assert result.exit_code == 0, result.output
+    assert seen == [("cx-example", {"check": True, "event_completion": False, "to_headless": True})]
+
+
+def test_headless_option_without_restart_is_rejected():
+    from ai_cli.main import _cli_group
+
+    result = CliRunner().invoke(_cli_group, ["--restart-headless"])
+    assert result.exit_code == 2
+    assert "requires --restart-session or --restart-check" in result.output
 
 
 @pytest.fixture
@@ -32,12 +56,15 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(restart, "_signal_supported", lambda: True)
     monkeypatch.setattr(restart, "codex_restart_identity", lambda _: identity)
     monkeypatch.setattr(restart, "codex_managed_gate", lambda *_: managed)
+    monkeypatch.setattr(restart.session_run_state, "codex_headless_preference", lambda *_: False)
     monkeypatch.setattr(restart, "codex_installed_version", lambda _: "2.0.0")
     monkeypatch.setattr(restart, "codex_relaunch_gate", lambda _: None)
+    monkeypatch.setattr(restart, "codex_local_holder_gate", lambda _: [])
     monkeypatch.setattr(
         codex_session, "_client", lambda: SimpleNamespace(probe_thread=lambda *_: SimpleNamespace(state=PRESENT))
     )
     monkeypatch.setattr(restart, "codex_host_evidence", lambda *_: publisher)
+    monkeypatch.setattr(restart, "codex_shared_proof_capable", lambda _: True)
     monkeypatch.setattr(restart, "_identity", lambda _: birth)
     monkeypatch.setattr(restart.psutil, "Process", lambda _: SimpleNamespace(cwd=lambda: str(tmp_path)))
     monkeypatch.setattr(restart.os, "kill", lambda pid, sig: sent.append((pid, sig)))
@@ -64,6 +91,102 @@ def test_good_path_records_verified_restart_and_signals_once(world, monkeypatch)
     assert len(sent) == 1 and sent[0][0] == identity.pid
     request = json.loads(restart.state_paths(identity.session)[2].read_text(encoding="utf-8"))
     assert request["status"] == "retired" and request["thread"] == identity.thread
+
+
+def test_headless_restart_refuses_an_unproved_local_holder(world, monkeypatch):
+    identity, settings, sent = world
+    monkeypatch.setattr(restart, "codex_headless_preflight", lambda _: None)
+    monkeypatch.setattr(
+        restart, "codex_local_holder_gate", lambda _: (_ for _ in ()).throw(restart.Refusal("holder-unverified"))
+    )
+    assert (
+        restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]}, to_headless=True)["reason"]
+        == "holder-unverified"
+    )
+    assert not sent
+
+
+def test_local_holder_gate_refuses_a_writer_outside_the_old_process_tree(monkeypatch):
+    from ai_cli import codex_local_holders
+
+    identity = restart.CodexRestartIdentity("cx-example", "%42", "thread", "gen", 123, 9.0)
+    agent = SimpleNamespace(create_time=lambda: 9.0, children=lambda **_: [SimpleNamespace(pid=124)])
+    monkeypatch.setattr(restart.psutil, "Process", lambda _: agent)
+    monkeypatch.setattr(restart, "_identity", lambda _: ProcessIdentity("test", 1))
+    monkeypatch.setattr(restart, "codex_slot_holders", lambda *_args, **_kwargs: set())
+    monkeypatch.setattr(codex_local_holders, "rollout_writers", lambda *_: {123, 124, 125})
+    with pytest.raises(restart.Refusal, match="holder-unverified"):
+        restart.codex_local_holder_gate(identity)
+    monkeypatch.setattr(codex_local_holders, "rollout_writers", lambda *_: {123, 124})
+    assert restart.codex_local_holder_gate(identity) == [{"pid": 124, "identity": {"backend": "test", "marker": 1}}]
+
+
+def test_live_slot_holder_is_detected_and_unknown_birth_refuses(tmp_path, monkeypatch):
+    from ai_cli import codex_session
+
+    monkeypatch.setattr(restart.config, "get_xdg_state_home", lambda: tmp_path)
+    directory = tmp_path / "sessions"
+    directory.mkdir()
+    (directory / "other.codex.json").touch()
+    monkeypatch.setattr(
+        codex_session,
+        "_read",
+        lambda _: {"thread_id": "thread", "in_flight": {"writer": {"backend": "test"}}},
+    )
+    monkeypatch.setattr(codex_session, "_recorded_writer", lambda _: ({"backend": "test"}, 124, 7))
+    monkeypatch.setattr(
+        restart,
+        "probe_for",
+        lambda: SimpleNamespace(is_present=lambda _: True, capture_identity=lambda _: ProcessIdentity("test", 7)),
+    )
+    assert restart.codex_slot_holders("thread") == {124}
+    assert restart.codex_slot_holders("thread", exclude={124}) == set()
+    monkeypatch.setattr(
+        restart, "probe_for", lambda: SimpleNamespace(is_present=lambda _: True, capture_identity=lambda _: None)
+    )
+    with pytest.raises(restart.Refusal, match="holder-unverified"):
+        restart.codex_slot_holders("thread")
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_migration_refuses_idle_only_adapter_before_writing_or_signalling(world, monkeypatch, check):
+    identity, settings, sent = world
+    monkeypatch.setattr(restart, "codex_headless_preflight", lambda _: None)
+    monkeypatch.setattr(restart, "codex_shared_proof_capable", lambda _: False)
+    result = restart.restart_codex(
+        identity.session, settings, {"codex_idle": ["adapter"]}, check=check, to_headless=True
+    )
+    assert result["reason"] == "shared-proof-unavailable"
+    assert not sent
+    assert not restart.state_paths(identity.session)[2].exists()
+
+
+def test_migration_refuses_before_signal_when_headless_is_unavailable(world, monkeypatch):
+    identity, settings, sent = world
+    monkeypatch.setattr(
+        restart, "codex_headless_preflight", lambda _: (_ for _ in ()).throw(restart.Refusal("headless-unavailable"))
+    )
+    result = restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]}, to_headless=True)
+    assert result["reason"] == "headless-unavailable"
+    assert not sent
+
+
+def test_migration_records_the_requested_mode_with_the_exact_thread(world, monkeypatch):
+    identity, settings, sent = world
+    monkeypatch.setattr(restart, "codex_headless_preflight", lambda _: None)
+    monkeypatch.setattr(restart, "persist_verified_codex_headless", lambda *_: True)
+    observed = []
+
+    def verify(*_args, **kwargs):
+        request = json.loads(restart.state_paths(identity.session)[2].read_text(encoding="utf-8"))
+        observed.append((request["thread"], request["codex_headless"], kwargs.get("require_shared")))
+        return restart._report("restarted", local="VERIFIED")
+
+    monkeypatch.setattr(restart, "verify_codex_replacement", verify)
+    result = restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]}, to_headless=True)
+    assert result["reason"] == "restarted"
+    assert observed == [(identity.thread, True, True)]
+    assert len(sent) == 1
 
 
 def test_successful_restart_retires_launch_authorization(world, monkeypatch):
@@ -271,6 +394,39 @@ def test_detached_codex_helper_receives_exact_identity(world, monkeypatch):
     monkeypatch.setattr(restart.subprocess, "Popen", lambda argv, **_: spawned.append(argv))
     assert restart.restart(identity.session)["reason"] == "detached"
     assert json.loads(spawned[0][-1]) == restart.asdict(identity)
+
+
+def test_detached_helper_carries_headless_intent(world, monkeypatch):
+    identity, settings, _ = world
+    monkeypatch.setattr(restart.config, "load_config", dict)
+    monkeypatch.setattr(restart.config, "read_restart_config", lambda _: settings)
+    monkeypatch.setattr(restart, "load_commands", dict)
+    monkeypatch.setattr(restart, "_codex_candidates", lambda _: [identity.session])
+    monkeypatch.setattr(
+        restart, "resolve_target", lambda _: (_ for _ in ()).throw(restart.Refusal("codex-restart-unavailable"))
+    )
+    monkeypatch.setattr(restart, "codex_headless_preflight", lambda _: None)
+    monkeypatch.setenv("TMUX_PANE", identity.pane)
+    monkeypatch.setattr(restart, "restart_codex", lambda *_args, **_kwargs: restart._report("ready"))
+    spawned = []
+    monkeypatch.setattr(restart.subprocess, "Popen", lambda argv, **_: spawned.append(argv))
+    assert restart.restart(identity.session, to_headless=True)["reason"] == "detached"
+    assert json.loads(spawned[0][-2]) == restart.asdict(identity)
+    assert spawned[0][-1] == "headless"
+
+
+def test_detached_worker_passes_headless_intent(world, monkeypatch):
+    identity, _, _ = world
+    observed = []
+    monkeypatch.setattr(
+        restart, "restart", lambda *args, **kwargs: observed.append((args, kwargs)) or restart._report("busy")
+    )
+    request_id = "11111111-1111-4111-8111-111111111111"
+    args = ["restart-detached", identity.session, request_id, json.dumps(restart.asdict(identity)), "headless"]
+    assert restart.dispatch_internal_restart(args) == 1
+    assert observed == [
+        ((identity.session,), {"detached": True, "expected_codex_identity": identity, "to_headless": True})
+    ]
 
 
 def test_detached_codex_helper_refuses_changed_identity(world, monkeypatch):
@@ -591,3 +747,123 @@ def test_blocked_direnv_uses_base_version_through_restart(world, monkeypatch, tm
     monkeypatch.setattr(restart, "verify_codex_replacement", lambda *_: restart._report("restarted"))
     assert restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})["reason"] == "restarted"
     assert len(sent) == 1
+
+
+@pytest.mark.parametrize("direnv_status", [0, 1])
+def test_headless_preflight_uses_the_replacement_environment(world, monkeypatch, tmp_path, direnv_status):
+    identity, settings, _ = world
+    base = tmp_path / "commands"
+    base.mkdir()
+    for name in ("direnv", "bash"):
+        path = base / name
+        path.write_text("placeholder")
+        path.chmod(0o755)
+    proc = SimpleNamespace(environ=lambda: {"PATH": str(base)}, cwd=lambda: str(tmp_path))
+    monkeypatch.setattr(restart.psutil, "Process", lambda _: proc)
+    managed = restart.codex_managed_gate(identity, settings)
+    managed.metadata.update(ai_name="example", codex_args=["-m", "example"])
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        if argv[0] == str(base / "direnv"):
+            return SimpleNamespace(returncode=direnv_status, stdout="export EXAMPLE=present")
+        return SimpleNamespace(returncode=0, stdout="")
+
+    monkeypatch.setattr(restart.subprocess, "run", run)
+    restart.codex_headless_preflight(managed)
+    assert calls[0][0] == [str(base / "direnv"), "export", "bash"]
+    argv, kwargs = calls[1]
+    assert argv == [str(base / "bash"), "-s", "--", "ai", "internal", "codex-headless-check", "-m", "example"]
+    assert kwargs["env"]["AI_SESSION_NAME"] == "example"
+    assert kwargs["cwd"] == tmp_path
+    assert kwargs["input"] == ("export EXAMPLE=present" if direnv_status == 0 else "") + '\nexec "$@"\n'
+
+
+def test_headless_preflight_refuses_a_failed_check(world, monkeypatch, tmp_path):
+    identity, settings, _ = world
+    base = tmp_path / "commands"
+    base.mkdir()
+    ai = base / "ai"
+    ai.write_text("placeholder")
+    ai.chmod(0o755)
+    monkeypatch.setattr(
+        restart.psutil,
+        "Process",
+        lambda _: SimpleNamespace(environ=lambda: {"PATH": str(base)}, cwd=lambda: str(tmp_path)),
+    )
+    managed = restart.codex_managed_gate(identity, settings)
+    managed.metadata["ai_name"] = "example"
+    monkeypatch.setattr(restart.subprocess, "run", lambda *_args, **_kwargs: SimpleNamespace(returncode=1, stdout=""))
+    with pytest.raises(restart.Refusal, match="headless"):
+        restart.codex_headless_preflight(managed)
+
+
+def test_headless_verification_needs_shared_and_recipient_evidence(world, monkeypatch, tmp_path):
+    old, _, _ = world
+    new = replace(old, pid=124, started_at=10.0)
+    birth = ProcessIdentity("test", 1)
+    managed = restart.Managed(old.session, old.pane, old.generation, 789, birth, 456, birth, birth, tmp_path, "", {})
+    monkeypatch.setattr(restart, "codex_restart_identity", lambda _: new)
+    monkeypatch.setattr(restart, "codex_host_evidence", lambda *_: restart.CodexPublisherEvidence("new", "2.0.0"))
+    monkeypatch.setattr(restart, "_same", lambda *_: True)
+    monkeypatch.setattr(
+        restart.psutil,
+        "Process",
+        lambda _: SimpleNamespace(
+            parents=lambda: [SimpleNamespace(pid=789)],
+            is_running=lambda: True,
+            status=lambda: "running",
+            create_time=lambda: new.started_at,
+        ),
+    )
+    available = [False]
+    monkeypatch.setattr(restart, "codex_shared_replacement_proved", lambda *_: available[0])
+    publisher = restart.CodexPublisherEvidence("old", "1.0.0")
+    args = (old, publisher, managed, "2.0.0", ["adapter"], 0)
+    assert restart.verify_codex_replacement(*args, require_shared=True)["reason"] == "verification-failed"
+    available[0] = True
+    assert restart.verify_codex_replacement(*args, require_shared=True)["reason"] == "restarted"
+
+
+def test_headless_mode_is_persisted_only_for_the_verified_replacement(world, monkeypatch):
+    old, _, _ = world
+    new = replace(old, pid=124, started_at=10.0)
+    monkeypatch.setattr(restart, "codex_restart_identity", lambda _: new)
+    monkeypatch.setattr(restart, "codex_shared_replacement_proved", lambda *_: True)
+    saved = []
+    monkeypatch.setattr(restart.session_run_state, "persist_codex_headless", lambda *args: saved.append(args) or True)
+    report = restart._report("restarted", replacement_pid=new.pid)
+    assert restart.persist_verified_codex_headless(old, report, ["adapter"])
+    assert saved == [(new.session, new.generation, new.pid, new.started_at)]
+    saved.clear()
+    report["replacement_pid"] = 999
+    assert not restart.persist_verified_codex_headless(old, report, ["adapter"])
+    assert not saved
+    report["replacement_pid"] = new.pid
+    monkeypatch.setattr(restart, "codex_shared_replacement_proved", lambda *_: False)
+    assert not restart.persist_verified_codex_headless(old, report, ["adapter"])
+    assert not saved
+
+
+def test_already_detached_session_keeps_mode_on_restart(world, monkeypatch):
+    identity, settings, sent = world
+    monkeypatch.setattr(restart.session_run_state, "codex_headless_preference", lambda *_: True)
+    checks = []
+    monkeypatch.setattr(restart, "codex_headless_preflight", lambda _: checks.append("checked"))
+    report = restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]}, check=True)
+    assert report["reason"] == "ready"
+    assert checks == ["checked"]
+    assert not sent
+
+
+def test_restart_refuses_when_persisted_mode_cannot_be_read(world, monkeypatch):
+    identity, settings, sent = world
+
+    def unavailable(*_):
+        raise ValueError("registry unavailable")
+
+    monkeypatch.setattr(restart.session_run_state, "codex_headless_preference", unavailable)
+    report = restart.restart_codex(identity.session, settings, {"codex_idle": ["adapter"]})
+    assert report["reason"] == "unavailable"
+    assert not sent

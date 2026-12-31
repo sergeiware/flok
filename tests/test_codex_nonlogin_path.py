@@ -163,7 +163,7 @@ def test_given_user_codex_when_supervised_detached_launch_starts_then_it_is_foun
                 return original_run(cmd, *args, **kwargs)
 
             kwargs = _launch_kwargs("1")
-            kwargs.update(engine="cx", detached=True, attach=False)
+            kwargs.update(engine="cx", detached=True, attach=False, codex_tui_reason="test terminal launch")
             try:
                 with (
                     patch("ai_cli.main.subprocess.run", side_effect=run),

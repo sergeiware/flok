@@ -690,3 +690,10 @@ paths = [
     ".github/pull_request_template.md",
 ]
 reason = "GitHub community funding, issue, and PR templates carry no executable code"
+
+[[map]]
+name = "restart-cli-helpers"
+paths = ["src/ai_cli/main.py"]
+symbols = ["_restart_cli_helpers"]
+tests = ["tests/test_codex_restart_act.py", "tests/test_session_restart.py"]
+reason = "the restart commands exercise the delegated option registration and report output through the CLI"

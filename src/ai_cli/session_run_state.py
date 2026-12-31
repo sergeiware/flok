@@ -528,8 +528,38 @@ def record_agent(name: str, pid: int, generation: str | None = None, *, cmdline:
     registry._mutate(change, timeout=2)
     if refusal:
         return refusal[0]
-    _announce_start(name, pid, pane=os.environ.get("TMUX_PANE", ""))
+    thread = _codex_resumed_thread(cmdline) if family == "codex" else ""
+    _announce_start(name, pid, session_id=thread, pane=os.environ.get("TMUX_PANE", ""))
     return None
+
+
+def _codex_resumed_thread(command: list[str] | None) -> str:
+    """Read only an unambiguous explicit resume target from the launched process argv."""
+    from .codex_session import _thread_id
+
+    if not command:
+        return ""
+    if "ai_cli.codex_headless" in command:
+        index = command.index("ai_cli.codex_headless") + 1
+        return command[index] if index < len(command) and _thread_id(command[index]) else ""
+    if Path(command[0]).name not in ("codex", "codex.exe") or "resume" not in command:
+        return ""
+    args = iter(command[command.index("resume") + 1 :])
+    value_options = {"--remote", "-m", "--model", "-c", "--config", "-s", "--sandbox", "-a", "--ask-for-approval"}
+    flags = {"--no-daemon", "--dangerously-bypass-approvals-and-sandbox"}
+    positional = []
+    for arg in args:
+        if arg in value_options:
+            if next(args, None) is None:
+                return ""
+        elif arg in flags:
+            continue
+        elif arg.startswith("-"):
+            return ""
+        else:
+            positional.append(arg)
+    candidates = [arg for arg in positional if _thread_id(arg)]
+    return candidates[0] if positional and _thread_id(positional[0]) and len(candidates) == 1 else ""
 
 
 def _announce_start(name: str, pid: int, *, session_id: str = "", pane: str = "") -> None:
@@ -642,6 +672,107 @@ def register(name: str, *, recipe: dict, host: str, new_start: bool = False, pro
 
     registry._mutate(upsert, timeout=2)
     return result
+
+
+def codex_relaunch_headless(name: str, generation: str) -> bool:
+    """Read the mode owned by the supervisor generation before a child relaunch."""
+    rows = [
+        row for row in registry.load_registry()["sessions"] if row.get("kind") == "local" and row.get("name") == name
+    ]
+    if len(rows) != 1:
+        raise ValueError("Codex session is ambiguous")
+    row = rows[0]
+    recipe = row.get("boot_recipe")
+    options = recipe.get("options") if isinstance(recipe, dict) else None
+    if (
+        not generation
+        or row.get("generation") != generation
+        or row.get("run_state") != "running"
+        or not isinstance(recipe, dict)
+        or recipe.get("engine") != "cx"
+        or not isinstance(options, dict)
+        or type(options.get("codex_headless", False)) is not bool
+    ):
+        raise ValueError("Codex relaunch mode is not bound to its supervisor")
+    return options.get("codex_headless", False)
+
+
+def codex_headless_preference(name: str, generation: str, pid: int, started_at: float) -> bool:
+    """Read the current writer's persisted mode; unknown identity refuses."""
+    rows = [
+        row for row in registry.load_registry()["sessions"] if row.get("kind") == "local" and row.get("name") == name
+    ]
+    if len(rows) != 1:
+        raise ValueError("Codex session is ambiguous")
+    row = rows[0]
+    agent, recipe = row.get("agent_identity"), row.get("boot_recipe")
+    options = recipe.get("options") if isinstance(recipe, dict) else None
+    if (
+        not generation
+        or type(pid) is not int
+        or pid <= 1
+        or not isinstance(agent, dict)
+        or type(agent.get("pid")) is not int
+        or agent["pid"] != pid
+        or agent.get("started_at") != started_at
+        or agent.get("generation") != generation
+        or row.get("generation") != generation
+        or row.get("run_state") != "running"
+        or not isinstance(recipe, dict)
+        or recipe.get("engine") != "cx"
+        or not isinstance(options, dict)
+        or type(options.get("codex_headless", False)) is not bool
+    ):
+        raise ValueError("Codex session mode is not bound to its current writer")
+    return options.get("codex_headless", False)
+
+
+def persist_codex_headless(name: str, generation: str, pid: int, started_at: float) -> bool:
+    """Persist the verified replacement's mode without changing ownership or policy.
+
+    The caller must prove the thread and shared service before calling. This
+    transaction additionally binds the update to the same live registry identity.
+    """
+    if (
+        not generation
+        or type(pid) is not int
+        or pid <= 1
+        or not isinstance(started_at, (int, float))
+        or isinstance(started_at, bool)
+    ):
+        return False
+    accepted = False
+
+    def update(doc):
+        nonlocal accepted
+        rows = [row for row in doc["sessions"] if row.get("kind") == "local" and row.get("name") == name]
+        if len(rows) != 1:
+            return False
+        row = rows[0]
+        agent = row.get("agent_identity")
+        recipe = row.get("boot_recipe")
+        options = recipe.get("options") if isinstance(recipe, dict) else None
+        if (
+            row.get("generation") != generation
+            or row.get("run_state") != "running"
+            or not isinstance(agent, dict)
+            or agent.get("generation") != generation
+            or type(agent.get("pid")) is not int
+            or agent["pid"] != pid
+            or agent.get("started_at") != started_at
+            or not isinstance(recipe, dict)
+            or recipe.get("engine") != "cx"
+            or not isinstance(options, dict)
+        ):
+            return False
+        accepted = True
+        if options.get("codex_headless") is True:
+            return False
+        options["codex_headless"] = True
+        return True
+
+    registry._mutate(update, timeout=2)
+    return accepted
 
 
 def can_begin(name: str) -> None:

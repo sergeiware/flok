@@ -284,6 +284,11 @@ class Lines:
     def complete(self) -> bool:
         return self._raw.endswith("\n") and self._raw.count(_PASTE_ON) <= self._raw.count(_PASTE_OFF)
 
+    @property
+    def empty(self) -> bool:
+        """Refuse an undecoded or edited draft, even when it might display empty."""
+        return not self._raw and not self._decoder.getstate()[0]
+
     def take(self) -> str:
         """The submitted text; an earlier Enter inside a burst stays a line break."""
         raw, self._raw = _ESCAPE.sub("", self._raw), ""
@@ -300,6 +305,32 @@ class Lines:
         return "".join(kept).strip()
 
 
+def pane_input_empty(descriptor: int, lines: Lines, arrived: asyncio.Queue, session: Session) -> bool:
+    """Prove no line, queued bytes, submitted prompt, or kernel input is pending."""
+    import array
+    import fcntl
+    import termios
+
+    if (
+        not os.isatty(descriptor)
+        or not session._opened
+        or session.stop.is_set()
+        or session.client is None
+        or session.turn is not None
+        or session.queue
+        or session._flushing.locked()
+        or not lines.empty
+        or not arrived.empty()
+    ):
+        return False
+    try:
+        pending = array.array("i", [0])
+        fcntl.ioctl(descriptor, termios.FIONREAD, pending, True)
+        return pending[0] == 0
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 class Session:
     """One session's thread in the shared daemon, for the life of this process."""
 
@@ -314,6 +345,8 @@ class Session:
         self._sent: deque[str] = deque(maxlen=20)
         self._saved = False
         """Whether the slot record holds the thread's rollout, without which it cannot be resumed."""
+        self._published = False
+        self._opened = False
 
     async def open(self) -> None:
         self.client = client = await Client.open(self.daemon)
@@ -326,13 +359,17 @@ class Session:
         thread = prove(result, self.options, self.cwd, self.thread)
         first = self.thread is None
         self.thread = thread["id"]
+        if self.thread not in await codex_daemon.loaded_threads(client):
+            raise Fatal("the shared daemon did not list the resumed thread")
         if thread.get("name") != self.name:
             await client.call("thread/name/set", {"threadId": self.thread, "name": self.name})
         publish_thread(self.thread, os.environ)
+        self._published = True
         await self.confirm(thread.get("path"))
         pane = os.environ.get("TMUX_PANE", "")
         if pane.startswith("%") and (failure := await asyncio.to_thread(write_pane_binding, self.thread, pane)):
             output.warning(Tag.SESSION, "session", f"The pane was not recorded for this thread: {failure}")
+        self._opened = True
         state = "new" if first else "resumed"
         show(f"Codex thread {self.thread} ({state}, {result.get('model')}) runs in the shared daemon.")
         show("Prompt it here or from any client of this account. /quit closes this client.")
@@ -507,6 +544,8 @@ class Session:
                 assert self.client is not None
                 await self._events(self.client)
             except DaemonLost as exc:
+                if not self._opened and os.environ.get("AI_CLI_CODEX_PINNED_FALLBACK"):
+                    raise Fatal("the shared daemon could not confirm the pinned thread") from exc
                 show(f"{exc}.")
             except Refused as exc:
                 raise Fatal(f"the Codex daemon refused to open the thread: {exc}") from exc
@@ -539,6 +578,11 @@ async def _read_pane(session: Session, descriptor: int) -> None:
 
     lines = Lines(lambda text: output.raw(Untagged.SESSION_PANE, text, nl=False))
     loop.add_reader(descriptor, readable)
+    from . import codex_headless_readiness
+
+    readiness = await codex_headless_readiness.start(
+        lambda: session.thread, lambda: pane_input_empty(descriptor, lines, arrived, session)
+    )
     try:
         while True:
             try:
@@ -552,6 +596,8 @@ async def _read_pane(session: Session, descriptor: int) -> None:
             lines.feed(data)
     finally:
         loop.remove_reader(descriptor)
+        if readiness is not None:
+            await readiness.close()
 
 
 @contextlib.contextmanager
@@ -603,7 +649,7 @@ async def drive(session: Session, first_prompt: str | None) -> int:
     for task in everything:
         task.cancel()
     results = await asyncio.gather(*everything, return_exceptions=True)
-    if session.thread is not None:
+    if session.thread is not None and session._published:
         thread_file(session.thread).unlink(missing_ok=True)
     for result in results:
         if isinstance(result, Exception):
@@ -614,6 +660,80 @@ async def drive(session: Session, first_prompt: str | None) -> int:
 def command(target: str, args: Sequence[str]) -> list[str]:
     """The driver's own command line, which the launch trampoline execs."""
     return [sys.executable, "-m", "ai_cli.codex_headless", target, *args]
+
+
+async def terminal_fallback(session: Session) -> bool:
+    """Exec the pinned terminal only after the failed shared attempt is proved absent."""
+    import subprocess
+
+    import psutil
+
+    from . import codex_session, session_restart
+    from .session_launch.terminal import _exec_handoff
+
+    raw = os.environ.pop(codex_session.FALLBACK_ENV, "")
+    try:
+        plan = json.loads(raw)
+        fields = ("session", "thread", "version", "config", "publisher")
+        arrays = ("server_config", "permissions", "workspace", "model_flags", "extra", "tui_extra")
+        if (
+            not isinstance(plan, dict)
+            or any(not isinstance(plan.get(key), str) for key in fields)
+            or any(
+                not isinstance(plan.get(key), list) or any(not isinstance(x, str) for x in plan[key]) for key in arrays
+            )
+            or plan["thread"] != session.thread
+            or not codex_session._thread_id(plan["thread"])
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", plan["version"])
+        ):
+            return False
+        pid = os.getpid()
+        started = psutil.Process(pid).create_time()
+
+        async def proved() -> bool:
+            client = await Client.open(session.daemon)
+            try:
+                return await session_restart.codex_terminal_fallback_proved(
+                    client, plan["session"], plan["thread"], pid, started
+                )
+            finally:
+                await client.close()
+
+        if not await proved():
+            return False
+        if plan["publisher"]:
+            os.environ[codex_session.PUBLISHER_ENV] = plan["publisher"]
+        attached = codex_session._publisher_attach(plan["session"], plan["config"], plan["server_config"])
+        if not await proved():
+            return False
+        version = subprocess.run(["codex", "--version"], capture_output=True, text=True, check=False, timeout=10)
+        if version.returncode or version.stdout.strip() != f"codex-cli {plan['version']}":
+            return False
+        cmd = codex_session.terminal_resume_command(
+            plan["config"],
+            plan["thread"],
+            attached=attached,
+            permissions=plan["permissions"],
+            workspace=plan["workspace"],
+            model_flags=plan["model_flags"],
+            extra=plan["tui_extra"] if attached else plan["extra"],
+        )
+        if not session_restart.codex_pinned_launch_mode(plan["session"], plan["thread"]):
+            return False
+        _exec_handoff(cmd[0], cmd)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        DaemonLost,
+        Refused,
+        session_restart.Refusal,
+        psutil.Error,
+        subprocess.SubprocessError,
+    ):
+        return False
+    return False
 
 
 def main(argv: list[str]) -> int:
@@ -632,6 +752,12 @@ def main(argv: list[str]) -> int:
             return asyncio.run(drive(session, prompt))
     except Fatal as exc:
         output.error(Tag.SESSION, "session", f"Headless Codex session stopped: {exc}.")
+        if (
+            not session._opened
+            and os.environ.get("AI_CLI_CODEX_PINNED_FALLBACK")
+            and not asyncio.run(terminal_fallback(session))
+        ):
+            output.error(Tag.SESSION, "session", "Terminal fallback was not proved; the session remains stopped.")
         return 1
 
 

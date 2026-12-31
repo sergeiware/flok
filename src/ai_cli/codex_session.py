@@ -56,6 +56,7 @@ SLOT_RECORD_ENV = "AI_CLI_CODEX_SLOT_RECORD"
 LAUNCH_TOKEN_ENV = "AI_CLI_CODEX_LAUNCH_TOKEN"
 PROMPT_FILE_ENV = "AI_CLI_CODEX_PROMPT_FILE"
 PUBLISHER_ENV = "AI_CLI_CODEX_PUBLISHER"
+FALLBACK_ENV = "AI_CLI_CODEX_PINNED_FALLBACK"
 """``<wrapper pid>:<launch id>``, exported by a session script built with a notification publisher."""
 UPDATE_CHECK_OFF = ["-c", "check_for_update_on_startup=false"]
 """Keeps a supervised Codex from stopping at its interactive update prompt, which nothing in a detached pane can answer."""
@@ -493,8 +494,20 @@ def confirm_from_environment(args: list[str]) -> int:
     except AttachedThreadError as exc:
         output.error(output.Tag.SESSION, "session", f"Codex identity unknown: {exc}.")
         return 1
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError, portalocker.LockException):
-        output.error(output.Tag.SESSION, "session", "Codex identity unknown: launch confirmation refused.")
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, portalocker.LockException) as exc:
+        if isinstance(exc, IdentityError):
+            reason = "launch identity or thread did not match"
+        elif isinstance(exc, json.JSONDecodeError):
+            reason = "hook input was not valid JSON"
+        elif isinstance(exc, portalocker.LockException):
+            reason = "slot lock was unavailable"
+        elif isinstance(exc, OSError):
+            reason = "slot or control bridge was inaccessible"
+        elif type(exc) is ValueError and str(exc) == "live control confirmation refused":
+            reason = "control bridge refused confirmation"
+        else:
+            reason = "confirmation could not be validated"
+        output.error(output.Tag.SESSION, "session", f"Codex identity unknown: launch confirmation refused: {reason}.")
         return 1
     if not headless:
         from .session_register import register
@@ -741,18 +754,25 @@ def name_session(
     confirmed, so the ``/rename`` is not queued behind a turn; the file is removed either
     way. Returns None once Codex recorded the name, else the reason it did not.
     """
+
+    def is_detached() -> bool:
+        generation = os.environ.get("AI_CLI_RUN_GENERATION", "")
+        if not tmux_target or not generation:
+            return False
+        from .session_run_state import codex_relaunch_headless
+
+        return codex_relaunch_headless(tmux_target, generation)
+
+    try:
+        if is_detached():
+            return "the detached session names its own thread"
+    except (OSError, ValueError, RuntimeError):
+        return "the session mode could not be proved; no input was sent"
     home = home or codex_home()
     sleep = sleep or time.sleep
     monotonic = monotonic or time.monotonic
     ready_wait_seconds = READY_WAIT_SECONDS if ready_wait_seconds is None else ready_wait_seconds
     confirm_wait_seconds = CONFIRM_WAIT_SECONDS if confirm_wait_seconds is None else confirm_wait_seconds
-    try:
-        prompt = prompt_file.read_text(encoding="utf-8") if prompt_file is not None else None
-    except OSError:
-        prompt = None
-    if prompt_file is not None:
-        prompt_file.unlink(missing_ok=True)
-
     if tmux_target is not None:
         deadline = monotonic() + ready_wait_seconds
         while not _ready(tmux_target):
@@ -764,6 +784,17 @@ def name_session(
 
     offset = _index_size(home)
     command = f"/rename {name}"
+    try:
+        if is_detached():
+            return "the detached session names its own thread"
+    except (OSError, ValueError, RuntimeError):
+        return "the session mode could not be proved; no input was sent"
+    try:
+        prompt = prompt_file.read_text(encoding="utf-8") if prompt_file is not None else None
+    except OSError:
+        prompt = None
+    if prompt_file is not None:
+        prompt_file.unlink(missing_ok=True)
     if tmux_target is not None:
         typed = _type_tmux(tmux_target, command, sleep)
     elif fifo is not None:
@@ -884,6 +915,28 @@ def _publisher_attach(
     return attached
 
 
+def terminal_resume_command(
+    config: str,
+    target: str,
+    *,
+    attached: list[str] | None,
+    permissions: list[str],
+    workspace: list[str],
+    model_flags: list[str],
+    extra: list[str],
+    prompt: str | None = None,
+) -> list[str]:
+    """Construct the ordinary terminal command, including an exact resume target."""
+    own = attached or exclusive_process_flags()
+    local_permissions = [] if attached else [*permissions, *workspace]
+    command = ["codex", "-c", config, *UPDATE_CHECK_OFF, *local_permissions, *model_flags]
+    command.extend(["resume", *own, target] if target != "new" else own)
+    command.extend(extra)
+    if prompt:
+        command.append(prompt)
+    return command
+
+
 def _flags_cache_dir() -> Path:
     from .config import get_xdg_state_home
 
@@ -957,6 +1010,18 @@ def resume_model_flags(thread_id: str, extra_args: list[str]) -> list[str]:
     return flags
 
 
+def pinned_headless_mode(session: str, thread: str | None, *, headless: bool) -> bool:
+    """Select a journaled mode only for the child authorized by the restart pin."""
+    if thread is None:
+        return headless
+    from . import session_restart
+
+    try:
+        return session_restart.codex_pinned_launch_mode(session, thread) or headless
+    except session_restart.Refusal as exc:
+        raise IdentityError("the pinned Codex launch mode could not be verified") from exc
+
+
 def main(argv: list[str] | None = None) -> int:
     from .launch_permissions import (
         codex_permission_config,
@@ -1013,6 +1078,24 @@ def main(argv: list[str] | None = None) -> int:
             match = re.fullmatch(r"codex-cli ([0-9.]+)\s*", version.stdout) if version.returncode == 0 else None
             if expected_version is not None and (not match or match[1] != expected_version):
                 raise IdentityError("pinned Codex version does not match the launch environment")
+            if args[0] == "launch":
+                headless = pinned_headless_mode(args[3], expected_thread, headless=headless)
+                generation = os.environ.get("AI_CLI_RUN_GENERATION", "")
+                if expected_thread is None and not headless and generation:
+                    from .session_run_state import codex_relaunch_headless
+
+                    if codex_relaunch_headless(args[3], generation):
+                        previous = _read(Path(args[1]))
+                        if previous.get("phase") != "confirmed" or not _thread_id(previous.get("thread_id")):
+                            raise IdentityError("detached relaunch lacks a confirmed thread")
+                        expected_thread = previous["thread_id"]
+                        headless = True
+                        if PROMPT_FILE_ENV not in os.environ:
+                            from .config import get_xdg_state_home
+
+                            prompt = get_xdg_state_home() / f"gg-resume-prompt-{args[3]}.codex"
+                            if prompt.is_file():
+                                os.environ[PROMPT_FILE_ENV] = str(prompt)
             session_name = os.environ.get(SESSION_NAME_ENV, "").strip() or None
             perm_flags = codex_permission_flags(sandbox=sandbox, extra_args=extra_args)
             workspace = (
@@ -1033,6 +1116,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             if args[0] == "launch":
                 os.environ.pop(ATTACHED_ENV, None)
+                os.environ.pop(FALLBACK_ENV, None)
                 os.environ[SLOT_RECORD_ENV] = record
                 os.environ[LAUNCH_TOKEN_ENV] = token
                 from .codex_control import start
@@ -1043,14 +1127,16 @@ def main(argv: list[str] | None = None) -> int:
                 except ControlBridgeUnavailableError as exc:
                     raise IdentityError(str(exc)) from exc
                 extracted_overrides, tui_extra_args = split_codex_permission_overrides(extra_args)
+                publisher_command = os.environ.get(PUBLISHER_ENV, "")
+                server_config = [
+                    *codex_permission_config(sandbox=sandbox, extra_args=extra_args),
+                    *workspace,
+                    *extracted_overrides,
+                ]
                 attached = _publisher_attach(
                     args[3],
                     config,
-                    [
-                        *codex_permission_config(sandbox=sandbox, extra_args=extra_args),
-                        *workspace,
-                        *extracted_overrides,
-                    ],
+                    server_config,
                     headless=headless,
                 )
                 effective_extra = tui_extra_args if attached and not headless else extra_args
@@ -1061,16 +1147,35 @@ def main(argv: list[str] | None = None) -> int:
                 if headless:
                     from .codex_headless import command as headless_command
 
+                    if expected_thread is not None and expected_version is not None:
+                        os.environ[FALLBACK_ENV] = json.dumps(
+                            {
+                                "session": args[3],
+                                "thread": target,
+                                "version": expected_version,
+                                "config": config,
+                                "publisher": publisher_command,
+                                "server_config": server_config,
+                                "permissions": perm_flags,
+                                "workspace": workspace,
+                                "model_flags": model_flags,
+                                "extra": extra_args,
+                                "tui_extra": tui_extra_args,
+                            }
+                        )
                     command = headless_command(target, [*perm_flags, *workspace, *model_flags, *extra_args])
                 else:
-                    own = attached or exclusive_process_flags()
-                    local_permissions = [] if attached else [*perm_flags, *workspace]
-                    command = ["codex", "-c", config, *UPDATE_CHECK_OFF, *local_permissions, *model_flags]
-                    command.extend(["resume", *own, target] if target != "new" else own)
-                    command.extend(effective_extra)
                     prompt = _take_prompt() if expected_thread is None else None
-                    if prompt:
-                        command.append(prompt)
+                    command = terminal_resume_command(
+                        config,
+                        target,
+                        attached=attached,
+                        permissions=perm_flags,
+                        workspace=workspace,
+                        model_flags=model_flags,
+                        extra=effective_extra,
+                        prompt=prompt,
+                    )
                 # POSIX exec preserves pid and birth marker, including through
                 # executable shims. No child can run before the reservation exists.
                 from .session_launch.terminal import _exec_handoff

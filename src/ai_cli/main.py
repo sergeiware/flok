@@ -31,6 +31,7 @@ from . import native_deps as _native_deps
 from . import output as _out
 from . import process_manager as _process_manager
 from . import remote_machines as _remote_machines
+from . import restart_cli as _restart_cli_helpers
 from . import self_update as _self_update
 from . import session as _session
 from . import session_migrate_cli as _session_migrate_cli
@@ -51,7 +52,6 @@ from .cc_migrate import (
     transcript_title as _cc_transcript_current_title,
 )
 from .cli_help import HelpGroup, RootHelpGroup
-from .codex_session import EVENT_COMPLETION_OPTIONS
 
 # Backwards-compat re-exports so historical ``patch("ai_cli.main.<name>")``
 # call sites in the test suite keep working.
@@ -667,26 +667,20 @@ def _naming_from_internal_args(args: list[str]) -> tuple[_session_identity._Nami
 
 
 def _restart_options(func):
-    for short, long, help_text in (
-        ("-X", "--restart-session", "Restart one idle managed session; optional title, UUID or tmux name"),
-        ("-Y", "--restart-check", "Check restart gates without acting; optional target"),
-    ):
-        func = click.option(short, long, is_flag=False, flag_value="", default=None, help=help_text)(func)
-    func = click.option(
-        *EVENT_COMPLETION_OPTIONS,
-        is_flag=True,
-        help="Return a JSON launch receipt without waiting for replacement registration (requires -X)",
-    )(func)
-    return click.option("-j", "--json", "restart_json", is_flag=True, help="Print restart results as JSON")(func)
+    return _restart_cli_helpers.restart_options(func)
 
 
-def _restart_cli(restart_session, restart_check, restart_json, options=None, *, event_completion=False):
+def _restart_cli(
+    restart_session, restart_check, restart_json, options=None, *, event_completion=False, restart_headless=False
+):
     from . import session_restart as restart
 
     if restart_session is not None and restart_check is not None:
         raise click.UsageError("choose --restart-session or --restart-check")
     if event_completion and restart_session is None:
         raise click.UsageError("--event-completion requires --restart-session")
+    if restart_headless and restart_session is None and restart_check is None:
+        raise click.UsageError("--restart-headless requires --restart-session or --restart-check")
     restart_json = restart_json or event_completion
     target = restart_check if restart_check is not None else restart_session
     check = restart_check is not None
@@ -695,7 +689,9 @@ def _restart_cli(restart_session, restart_check, restart_json, options=None, *, 
             target = _restart_launch_target(
                 target, check, options, json_output=restart_json, event_completion=event_completion
             )
-        report = restart.restart(target or None, check=check, event_completion=event_completion)
+        report = restart.restart(
+            target or None, check=check, event_completion=event_completion, to_headless=restart_headless
+        )
     except (
         restart.Refusal,
         _config.ProjectPrefixError,
@@ -705,16 +701,7 @@ def _restart_cli(restart_session, restart_check, restart_json, options=None, *, 
         report = restart._report(getattr(exc, "reason", "target"), detail=str(exc))
     except (OSError, ValueError, subprocess.SubprocessError):
         report = restart._report("unavailable", detail="restart target or remote route unavailable")
-    if restart_json:
-        _out.raw(Untagged.JSON, json.dumps(report, sort_keys=True))
-    else:
-        _out.emit(
-            Tag.SESSION,
-            "session",
-            "restart; " + "; ".join(f"{key}={value}" for key, value in report.items() if key != "remedy"),
-        )
-        if report.get("remedy"):
-            _out.emit(Tag.SESSION, "session", report["remedy"])
+    _restart_cli_helpers.show_restart_report(report, json_output=restart_json)
     raise SystemExit(
         0
         if report["reason"] in ("restarted", "ready", "detached")
@@ -799,7 +786,7 @@ def _restart_launch_target(target, check, options, *, json_output=False, event_c
 @click.option("-V", "--version", is_flag=True, help="Show version and exit")
 @_restart_options
 @click.pass_context
-def _cli_group(ctx, version, restart_session, restart_check, restart_json, event_completion):
+def _cli_group(ctx, version, restart_session, restart_check, restart_json, event_completion, restart_headless):
     """Unified AI CLI for Claude Code, Antigravity (agy), Pi, and Codex.
 
     Every command and subcommand is listed below with its one-line use, then again in the
@@ -809,8 +796,14 @@ def _cli_group(ctx, version, restart_session, restart_check, restart_json, event
     if version:
         _out.raw(Untagged.VERSION, _launch_install._pkg_version_string())
         ctx.exit(0)
-    if restart_session is not None or restart_check is not None or event_completion:
-        _restart_cli(restart_session, restart_check, restart_json, event_completion=event_completion)
+    if restart_session is not None or restart_check is not None or event_completion or restart_headless:
+        _restart_cli(
+            restart_session,
+            restart_check,
+            restart_json,
+            event_completion=event_completion,
+            restart_headless=restart_headless,
+        )
     if ctx.invoked_subcommand is None:
         _out.raw(Untagged.HELP, ctx.get_help())
         ctx.exit(0)
@@ -953,8 +946,16 @@ def cmd_c(ctx, **options):
     restart_check = options.pop("restart_check")
     restart_json = options.pop("restart_json")
     event_completion = options.pop("event_completion")
-    if restart_session is not None or restart_check is not None or event_completion:
-        _restart_cli(restart_session, restart_check, restart_json, options, event_completion=event_completion)
+    restart_headless = options.pop("restart_headless")
+    if restart_session is not None or restart_check is not None or event_completion or restart_headless:
+        _restart_cli(
+            restart_session,
+            restart_check,
+            restart_json,
+            options,
+            event_completion=event_completion,
+            restart_headless=restart_headless,
+        )
     _session_cli._dispatch_session("c", ctx, options)
 
 

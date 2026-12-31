@@ -324,3 +324,81 @@ def test_given_never_policy_when_started_again_then_only_an_exit_never_is_lifted
     _start_again(tmp_path)
 
     assert record()["relaunch"] == policy
+
+
+@pytest.fixture
+def codex_registered(tmp_path):
+    name = "cx-session-1"
+    recipe = {
+        "engine": "cx",
+        "session_name": name,
+        "owning_host": "host-a",
+        "argv": ["ai", "cx", "1"],
+        "extra_args": [],
+        "options": {"sandbox": False},
+        "cwd": str(tmp_path / "myproject"),
+        "project": "myproject",
+    }
+    state.register(name, recipe=recipe, host="host-a")
+    generation = state.begin(name)
+    state.mark_running(name, generation=generation, sequence=1)
+    registry._mutate(
+        lambda doc: (
+            doc["sessions"][0].update(agent_identity={"pid": 123, "started_at": 7.0, "generation": generation}) or True
+        )
+    )
+    return name, generation
+
+
+def test_persist_detached_mode_keeps_recipe_and_ownership(codex_registered):
+    name, generation = codex_registered
+    before = record()
+    assert state.persist_codex_headless(name, generation, 123, 7.0)
+    after = record()
+    assert after["boot_recipe"]["options"] == {"sandbox": False, "codex_headless": True}
+    assert after["boot_recipe"]["argv"] == before["boot_recipe"]["argv"]
+    for field in ("id", "generation", "owning_host", "relaunch", "relaunch_set_by", "agent_identity"):
+        assert after.get(field) == before.get(field)
+    assert state.persist_codex_headless(name, generation, 123, 7.0)
+
+
+@pytest.mark.parametrize(("generation", "pid", "started"), [("old", 123, 7.0), (None, 124, 7.0), (None, 123, 8.0)])
+def test_persist_detached_mode_refuses_another_identity(codex_registered, generation, pid, started):
+    name, actual_generation = codex_registered
+    before = registry.registry_path().read_bytes()
+    assert not state.persist_codex_headless(name, generation or actual_generation, pid, started)
+    assert registry.registry_path().read_bytes() == before
+
+
+def test_persist_detached_mode_refuses_exited_session(codex_registered):
+    name, generation = codex_registered
+    assert state.mark_exited(name, "manual_exit", {}, generation=generation, sequence=2)
+    before = registry.registry_path().read_bytes()
+    assert not state.persist_codex_headless(name, generation, 123, 7.0)
+    assert registry.registry_path().read_bytes() == before
+
+
+def test_persist_detached_mode_refuses_missing_recipe(codex_registered):
+    name, generation = codex_registered
+    registry._mutate(lambda doc: doc["sessions"][0].pop("boot_recipe") is not None)
+    before = registry.registry_path().read_bytes()
+    assert not state.persist_codex_headless(name, generation, 123, 7.0)
+    assert registry.registry_path().read_bytes() == before
+
+
+def test_codex_mode_preference_tracks_the_owned_recipe(codex_registered):
+    name, generation = codex_registered
+    assert state.codex_headless_preference(name, generation, 123, 7.0) is False
+    assert state.persist_codex_headless(name, generation, 123, 7.0)
+    assert state.codex_headless_preference(name, generation, 123, 7.0) is True
+    with pytest.raises(ValueError):
+        state.codex_headless_preference(name, generation, 124, 7.0)
+
+
+def test_codex_relaunch_mode_is_bound_to_the_supervisor_generation(codex_registered):
+    name, generation = codex_registered
+    assert state.codex_relaunch_headless(name, generation) is False
+    assert state.persist_codex_headless(name, generation, 123, 7.0)
+    assert state.codex_relaunch_headless(name, generation) is True
+    with pytest.raises(ValueError):
+        state.codex_relaunch_headless(name, "different-generation")

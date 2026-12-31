@@ -11,8 +11,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import socket
+import uuid
 from pathlib import Path
+
+import psutil
 
 from .codex_session import codex_home
 
@@ -104,7 +108,7 @@ class Client:
         except WebSocketClosedError as exc:
             raise DaemonLost("the Codex app-server closed the connection") from exc
 
-    async def call(self, method: str, params: dict, *, seconds: float = REQUEST_SECONDS) -> dict:
+    async def call(self, method: str, params: dict | None, *, seconds: float = REQUEST_SECONDS) -> dict:
         if self._reader.done():
             raise DaemonLost("the Codex app-server closed the connection")
         self._next += 1
@@ -112,7 +116,10 @@ class Client:
         waiter = asyncio.get_running_loop().create_future()
         self._waiting[request_id] = waiter
         try:
-            await self._write({"id": request_id, "method": method, "params": params})
+            frame = {"id": request_id, "method": method}
+            if params is not None:
+                frame["params"] = params
+            await self._write(frame)
             async with asyncio.timeout(seconds):
                 reply = await waiter
         except TimeoutError as exc:
@@ -135,18 +142,60 @@ async def loaded_threads(client: Client) -> list[str]:
     """Every thread the app-server holds in memory, over all pages."""
     threads: list[str] = []
     params: dict = {"limit": 100}
+    seen: set[str] = set()
     while True:
         page = await client.call("thread/loaded/list", dict(params))
         data = page.get("data")
-        if not isinstance(data, list):
+        if not isinstance(data, list) or any(not isinstance(entry, str) for entry in data):
             raise Refused("the loaded thread list could not be read")
-        threads.extend(entry for entry in data if isinstance(entry, str))
+        threads.extend(data)
         cursor = page.get("nextCursor")
-        if not cursor:
+        if cursor is None or cursor == "":
             return threads
-        if cursor == params.get("cursor"):
+        if not isinstance(cursor, str) or cursor in seen:
             raise Refused("the loaded thread list does not end")
+        seen.add(cursor)
         params["cursor"] = cursor
+
+
+async def thread_absent_from_daemon(client: Client, thread: str, pid: int, started_at: float) -> bool:
+    """Prove absence only on the named daemon, not on other servers or hosts."""
+    try:
+        if (
+            str(uuid.UUID(thread)) != thread
+            or type(pid) is not int
+            or pid <= 1
+            or type(started_at) not in (int, float)
+            or not math.isfinite(started_at)
+            or psutil.Process(pid).create_time() != started_at
+        ):
+            return False
+        before = await client.call("server/diagnostics", {})
+        if (
+            not isinstance(before, dict)
+            or not isinstance(before.get("process"), dict)
+            or type(before["process"].get("id")) is not int
+            or before["process"]["id"] != pid
+        ):
+            return False
+        loaded = await loaded_threads(client)
+        after = await client.call("server/diagnostics", {})
+        return (
+            isinstance(after, dict)
+            and isinstance(after.get("process"), dict)
+            and type(after["process"].get("id")) is int
+            and after["process"]["id"] == pid
+            and psutil.Process(pid).create_time() == started_at
+            and thread not in loaded
+        )
+    except (DaemonLost, Refused, OSError, ValueError, TypeError, psutil.Error):
+        return False
+
+
+async def remote_control_connected(client: Client) -> bool:
+    """Read whether this daemon's remote-control connection is established."""
+    status = await client.call("remoteControl/status/read", None)
+    return status.get("status") == "connected"
 
 
 async def _answers(path: Path) -> None:

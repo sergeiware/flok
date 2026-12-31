@@ -14,6 +14,9 @@ REQUEST = "22222222-2222-4222-8222-222222222222"
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
+    from ai_cli import codex_local_holders
+
+    monkeypatch.setattr(codex_local_holders, "rollout_writers", lambda *_: set())
     monkeypatch.setattr(restart.config, "get_xdg_state_home", lambda: tmp_path)
     monkeypatch.chdir(tmp_path)
     script = tmp_path / "sessions" / "cx-example.sh"
@@ -50,6 +53,7 @@ def world(tmp_path, monkeypatch):
         "old_child_identity": {},
         "old_agent_pid": 9,
         "old_agent_identity": {},
+        "old_descendants": [],
     }
     path.write_text(json.dumps(request), encoding="utf-8")
     monkeypatch.setattr(restart.time, "time", lambda: 100.0)
@@ -106,6 +110,37 @@ def test_old_process_not_proved_gone_is_fenced(world, monkeypatch):
     assert restart.codex_child_pin("cx-example") == (1, "")
 
 
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_headless_pin_refuses_a_writer_or_an_incomplete_scan(world, monkeypatch, unavailable):
+    from ai_cli import codex_local_holders
+
+    request, path = world
+    request["codex_headless"] = True
+    path.write_text(json.dumps(request), encoding="utf-8")
+
+    def scan(*_):
+        if unavailable:
+            raise codex_local_holders.Unavailable("scan unavailable")
+        return {12}
+
+    monkeypatch.setattr(codex_local_holders, "rollout_writers", scan)
+    assert restart.codex_child_pin("cx-example") == (1, "")
+    assert not restart._launch_path("cx-example", request).exists()
+
+
+def test_headless_pin_refuses_a_surviving_old_descendant(world, monkeypatch):
+    request, path = world
+    request.update(codex_headless=True, old_descendants=[{"pid": 10, "identity": {}}])
+    path.write_text(json.dumps(request), encoding="utf-8")
+
+    def clear(item):
+        if item["old_agent_pid"] == 10:
+            raise restart.Refusal("target-live")
+
+    monkeypatch.setattr(restart, "_clear_proof", clear)
+    assert restart.codex_child_pin("cx-example") == (1, "")
+
+
 def test_actor_crash_before_relaunch_still_resumes_pinned_thread_once(world, monkeypatch):
     request, path = world
     request["status"] = "signalled"
@@ -150,3 +185,88 @@ def test_signalled_pin_refuses_a_changed_publisher_or_thread(world):
     request["identity"]["thread"] = "33333333-3333-4333-8333-333333333333"
     path.write_text(json.dumps(request), encoding="utf-8")
     assert restart.codex_child_pin("cx-example") == (1, "")
+
+
+def test_launch_mode_is_bound_to_the_exact_restart_receipt(world):
+    request, path = world
+    request.update(expected_version="2.3.4", codex_headless=True)
+    path.write_text(json.dumps(request), encoding="utf-8")
+    assert restart.codex_launch_pin("cx-example") == (0, f"{THREAD} 2.3.4")
+    assert restart.codex_pinned_launch_mode("cx-example", THREAD) is True
+
+
+@pytest.mark.parametrize("change", ["thread", "receipt", "parent", "expired", "mode"])
+def test_launch_mode_refuses_changed_authorization(world, monkeypatch, change):
+    request, path = world
+    request.update(expected_version="2.3.4", codex_headless=True)
+    path.write_text(json.dumps(request), encoding="utf-8")
+    assert restart.codex_launch_pin("cx-example") == (0, f"{THREAD} 2.3.4")
+    receipt = restart._launch_path("cx-example", request)
+    thread = THREAD
+    if change == "thread":
+        thread = "33333333-3333-4333-8333-333333333333"
+    elif change == "receipt":
+        receipt.write_text(json.dumps({"request_id": "different", "child_pid": 1, "child_start_time": 50.0}))
+    elif change == "parent":
+        monkeypatch.setattr(restart.os, "getppid", lambda: 999)
+    elif change == "expired":
+        monkeypatch.setattr(restart.time, "time", lambda: 201.0)
+    else:
+        request["codex_headless"] = "yes"
+        path.write_text(json.dumps(request))
+    with pytest.raises(restart.Refusal):
+        restart.codex_pinned_launch_mode("cx-example", thread)
+
+
+def test_codex_launcher_selects_headless_for_the_authorized_pin(world):
+    from ai_cli import codex_session
+
+    request, path = world
+    request.update(expected_version="2.3.4", codex_headless=True)
+    path.write_text(json.dumps(request), encoding="utf-8")
+    assert restart.codex_launch_pin("cx-example") == (0, f"{THREAD} 2.3.4")
+    assert codex_session.pinned_headless_mode("cx-example", THREAD, headless=False) is True
+
+
+def test_codex_launcher_refuses_a_mismatched_pin(world):
+    from ai_cli import codex_session
+
+    request, path = world
+    request.update(expected_version="2.3.4", codex_headless=True)
+    path.write_text(json.dumps(request), encoding="utf-8")
+    assert restart.codex_launch_pin("cx-example") == (0, f"{THREAD} 2.3.4")
+    with pytest.raises(codex_session.IdentityError):
+        codex_session.pinned_headless_mode("cx-example", "33333333-3333-4333-8333-333333333333", headless=False)
+
+
+def test_pinned_launch_refuses_missing_restart_journal(world):
+    from ai_cli import codex_session
+
+    _, path = world
+    path.unlink()
+    with pytest.raises(codex_session.IdentityError):
+        codex_session.pinned_headless_mode("cx-example", THREAD, headless=False)
+
+
+def test_pinned_launch_refuses_a_changed_but_well_formed_mode(world):
+    request, path = world
+    request.update(expected_version="2.3.4", codex_headless=True)
+    path.write_text(json.dumps(request), encoding="utf-8")
+    assert restart.codex_launch_pin("cx-example") == (0, f"{THREAD} 2.3.4")
+    request["codex_headless"] = False
+    path.write_text(json.dumps(request), encoding="utf-8")
+    with pytest.raises(restart.Refusal):
+        restart.codex_pinned_launch_mode("cx-example", THREAD)
+
+
+def test_headless_pin_requires_digest_even_if_receipt_is_legacy(world):
+    request, path = world
+    request.update(expected_version="2.3.4", codex_headless=True)
+    path.write_text(json.dumps(request), encoding="utf-8")
+    assert restart.codex_launch_pin("cx-example") == (0, f"{THREAD} 2.3.4")
+    receipt = restart._launch_path("cx-example", request)
+    data = json.loads(receipt.read_text())
+    data.pop("request_digest")
+    receipt.write_text(json.dumps(data))
+    with pytest.raises(restart.Refusal):
+        restart.codex_pinned_launch_mode("cx-example", THREAD)

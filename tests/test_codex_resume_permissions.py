@@ -46,7 +46,15 @@ def launched(monkeypatch, tmp_path):
     for name in (codex_session.SLOT_RECORD_ENV, codex_session.LAUNCH_TOKEN_ENV, codex_session.ATTACHED_ENV):
         monkeypatch.setenv(name, "restored-after-test")
 
-    def run(*, attach: list[str] | None, thread: str, extra: list[str] = (), sandbox: bool = False):
+    def run(
+        *,
+        attach: list[str] | None,
+        thread: str,
+        extra: list[str] = (),
+        sandbox: bool = False,
+        pinned: bool = False,
+        version: str | None = None,
+    ):
         def fake_attach(slot, config, server_config=(), *, headless=False):
             seen["server_config"] = list(server_config)
             return attach
@@ -71,12 +79,43 @@ def launched(monkeypatch, tmp_path):
         argv = ["launch", str(tmp_path), str(tmp_path / "r"), "session-1", "false", "tmux"]
         if sandbox:
             argv.append("-s")
+        if pinned:
+            argv.extend(["--expected-thread", thread])
+        if version is not None:
+            argv.extend(["--expected-version", version])
         argv += ["--", *extra] if extra else []
         with pytest.raises(_Handoff):
             codex_session.main(argv)
         return seen["command"], seen["server_config"]
 
     return run
+
+
+def test_pinned_headless_mode_drives_the_launcher(launched, monkeypatch):
+    thread = "11111111-2222-3333-4444-555555555555"
+    seen = []
+
+    def mode(session, target, *, headless):
+        seen.append((session, target, headless))
+        return True
+
+    monkeypatch.setattr(codex_session, "pinned_headless_mode", mode)
+    command, _ = launched(attach=None, thread=thread, pinned=True)
+    assert seen == [("session-1", thread, False)]
+    assert command[1:4] == ["-m", "ai_cli.codex_headless", thread]
+
+
+def test_pinned_headless_launcher_passes_a_fallback_plan_for_the_same_thread(launched, monkeypatch):
+    import json
+    import os
+
+    thread = "11111111-2222-3333-4444-555555555555"
+    monkeypatch.delenv(codex_session.FALLBACK_ENV, raising=False)
+    monkeypatch.setattr(codex_session, "pinned_headless_mode", lambda *_args, **_kwargs: True)
+    launched(attach=None, thread=thread, pinned=True, version="0.174.0")
+    plan = json.loads(os.environ[codex_session.FALLBACK_ENV])
+    assert (plan["session"], plan["thread"], plan["version"]) == ("session-1", thread, "0.174.0")
+    assert plan["config"] == "hooks=1"
 
 
 def test_given_publisher_attach_when_resuming_a_thread_then_tui_gets_no_permission_flags(launched):
