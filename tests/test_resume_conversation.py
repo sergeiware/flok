@@ -1,6 +1,7 @@
 """``-r`` finds a compressed conversation, restores a missing one, and starts nothing when it cannot."""
 
 import json
+import os
 import subprocess
 import sys
 import uuid
@@ -138,6 +139,12 @@ def test_given_a_missing_conversation_and_a_failing_restore_when_the_command_res
     monkeypatch,
 ):
     _restore_with(monkeypatch, tmp_path / "restore.py", "raise SystemExit(1)")
+    clients = tmp_path / "bin"
+    clients.mkdir()
+    for name in ("codex", "codex.cmd"):
+        (clients / name).write_text("", encoding="utf-8")
+        (clients / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{clients}{os.pathsep}{os.environ['PATH']}")
     title = "myp-box-7"
     checkout = stopped_session / ".worktrees" / title
     subprocess.run(["git", "-C", str(stopped_session), "worktree", "add", "-q", str(checkout)], check=True)
