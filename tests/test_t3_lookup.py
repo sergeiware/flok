@@ -1,6 +1,7 @@
 """Session lookup contracts through the public commands with an offline T3 executable."""
 
 import json
+import os
 
 import pytest
 from click.testing import CliRunner
@@ -165,6 +166,8 @@ def test_given_saved_launch_when_reused_then_record_inode_and_mtime_are_unchange
     record = session_registry.load_registry()["sessions"][0]
     thread = json.loads((world.bin / "threads.json").read_text())[0]
     path = session_registry.registry_path()
+    earlier = path.stat().st_mtime_ns - 10**9
+    os.utime(path, ns=(earlier, earlier))
     before = path.stat()
     for _ in range(2):
         t3.record_launch(record["name"], world.fleet.repo, thread)
