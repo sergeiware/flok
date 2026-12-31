@@ -58,6 +58,24 @@ def test_given_pre_feature_program_when_ac_i_1_compared_then_lifecycle_insertion
     assert "(( _promotion_status == 2 )) && break" in current
 
 
+def test_equivalent_shell_paths_certify_but_other_edits_do_not(programs, tmp_path):
+    _, current = programs
+    shell = tmp_path / "shell"
+    shell.write_text("shell")
+    alias = tmp_path / "alias"
+    os.link(shell, alias)
+    expected = current.replace(
+        'bash "$_supervisor_script" --ai-cli-', f'{shlex.quote(str(shell))} "$_supervisor_script" --ai-cli-'
+    )
+    source = expected.replace(shlex.quote(str(shell)), shlex.quote(str(alias)))
+    assert source != expected
+    assert session_restart._equivalent_shell_invocations(source, expected) == source
+    assert session_restart._compatible(source, expected)
+    assert not session_restart._compatible(source + "\nexit 0\n", expected)
+    alias.unlink()
+    assert not session_restart._compatible(source, expected)
+
+
 def test_given_supervisor_before_generation_binding_when_compared_then_it_is_compatible(programs):
     _, current = programs
     added = (
