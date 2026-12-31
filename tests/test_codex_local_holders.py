@@ -11,6 +11,7 @@ THREAD = "9c67eac6-4c17-4b7b-9d70-07918ab2fb2b"
 @pytest.fixture(autouse=True)
 def simulated_owner(tmp_path, monkeypatch):
     monkeypatch.setattr(holders.os, "getuid", lambda: tmp_path.stat().st_uid, raising=False)
+    monkeypatch.setattr(holders.os, "O_ACCMODE", 3, raising=False)
 
 
 def setup_proc(tmp_path, mode):
