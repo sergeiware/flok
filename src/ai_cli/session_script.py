@@ -2192,16 +2192,16 @@ def get_engine_script(
     # CC creates ~/.claude/tasks/$ai_name/ as a permanent, human-readable namespace.
     # (anthropics/claude-code#20664 — CLAUDE_CODE_TASK_LIST_ID env var override)
     [[ "$engine" == "c" ]] && export CLAUDE_CODE_TASK_LIST_ID="$ai_name"
-    if [[ "$engine" == "c" && -z "${{ENABLE_CLAUDEAI_MCP_SERVERS:-}}" ]]; then
-      _cc_conn=$(python3 -c 'from pathlib import Path; import sys; from ai_cli.claude_connectors import resolve_connector_env_value; print(resolve_connector_env_value(sys.argv[1], Path(sys.argv[2])))' "$ai_name" "$PWD" 2>/dev/null || echo false)
-      export ENABLE_CLAUDEAI_MCP_SERVERS="$_cc_conn"
-    fi
     # BEGIN RUN STATE agent-identity-env
     # Every agent sees its canonical session name, and a Codex session also gets the
     # task-list id per-session tools read, so it resolves as a Claude Code session does.
     export AI_SESSION_NAME="$ai_name"
     export AGENT_WAKE_SESSION="$ai_name"
     if [[ "$engine" == "cx" ]]; then export CLAUDE_CODE_TASK_LIST_ID="$ai_name"; fi
+    if [[ "$engine" == "c" && -z "${{ENABLE_CLAUDEAI_MCP_SERVERS:-}}" ]]; then
+      _cc_conn=$(python3 -c 'from pathlib import Path; import sys; from ai_cli.claude_connectors import resolve_connector_env_value; print(resolve_connector_env_value(sys.argv[1], Path(sys.argv[2])))' "$ai_name" "$PWD" 2>/dev/null || echo false)
+      export ENABLE_CLAUDEAI_MCP_SERVERS="$_cc_conn"
+    fi
     # END RUN STATE
 
     # Only the persistent supervisor owns final cleanup.  A child may be replaced
