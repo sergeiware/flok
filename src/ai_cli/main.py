@@ -51,7 +51,6 @@ from .cc_migrate import (
     transcript_title as _cc_transcript_current_title,
 )
 from .cli_help import HelpGroup, RootHelpGroup
-from .codex_session import EVENT_COMPLETION_OPTIONS
 
 # Backwards-compat re-exports so historical ``patch("ai_cli.main.<name>")``
 # call sites in the test suite keep working.
@@ -102,6 +101,8 @@ from .output import Tag, Untagged
 from .process_manager import (  # noqa: F401
     _ensure_circusd,
 )
+from .restart_cli import restart_options as _restart_options
+from .restart_cli import show_restart_report
 from .session import (  # noqa: F401
     _AI_SESSION_RE,
     _resolve_is_remote,
@@ -666,23 +667,6 @@ def _naming_from_internal_args(args: list[str]) -> tuple[_session_identity._Nami
 # --- Click command tree ---
 
 
-def _restart_options(func):
-    for short, long, help_text in (
-        ("-X", "--restart-session", "Restart one idle managed session; optional title, UUID or tmux name"),
-        ("-Y", "--restart-check", "Check restart gates without acting; optional target"),
-    ):
-        func = click.option(short, long, is_flag=False, flag_value="", default=None, help=help_text)(func)
-    func = click.option(
-        "-G", "--restart-headless", is_flag=True, help="Move a Codex restart to the shared daemon (requires -X or -Y)"
-    )(func)
-    func = click.option(
-        *EVENT_COMPLETION_OPTIONS,
-        is_flag=True,
-        help="Return a JSON launch receipt without waiting for replacement registration (requires -X)",
-    )(func)
-    return click.option("-j", "--json", "restart_json", is_flag=True, help="Print restart results as JSON")(func)
-
-
 def _restart_cli(
     restart_session, restart_check, restart_json, options=None, *, event_completion=False, restart_headless=False
 ):
@@ -714,16 +698,7 @@ def _restart_cli(
         report = restart._report(getattr(exc, "reason", "target"), detail=str(exc))
     except (OSError, ValueError, subprocess.SubprocessError):
         report = restart._report("unavailable", detail="restart target or remote route unavailable")
-    if restart_json:
-        _out.raw(Untagged.JSON, json.dumps(report, sort_keys=True))
-    else:
-        _out.emit(
-            Tag.SESSION,
-            "session",
-            "restart; " + "; ".join(f"{key}={value}" for key, value in report.items() if key != "remedy"),
-        )
-        if report.get("remedy"):
-            _out.emit(Tag.SESSION, "session", report["remedy"])
+    show_restart_report(report, json_output=restart_json)
     raise SystemExit(
         0
         if report["reason"] in ("restarted", "ready", "detached")

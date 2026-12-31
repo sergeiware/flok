@@ -87,7 +87,7 @@ def test_terminal_fallback_requires_exact_pin_absence_and_no_local_holder(monkey
 
     restart = session_restart
     monkeypatch.setattr(restart.os, "getpid", lambda: 123)
-    monkeypatch.setattr(restart.os, "getuid", lambda: 500)
+    monkeypatch.setattr(restart.os, "getuid", lambda: 500, raising=False)
     monkeypatch.setattr(restart, "codex_pinned_launch_mode", lambda *_: change != "pin")
     monkeypatch.setattr(restart, "codex_slot_holders", lambda *_args, **_kwargs: {222} if change == "slot" else set())
     monkeypatch.setattr(codex_local_holders, "rollout_writers", lambda *_: {222} if change == "writer" else set())
