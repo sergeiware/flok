@@ -1961,7 +1961,8 @@ def _update_one_isolated(
             if not _worktree_removed(root, wt_dir, branch):
                 raise RuntimeError(f"backup anchor {ref}: worktree or branch cleanup failed")
             if filing_error:
-                return "recoveryfail", f"backup anchor {ref}: issue filing failed: {filing_error}"
+                reason = "\n".join(detail) if isinstance(detail, list) else detail
+                return "recoveryfail", f"backup anchor {ref}: issue filing failed: {filing_error}\n{status}: {reason}"
             if status == "pushfail" and not keep_commit:
                 return "recoveryfail", f"backup anchor {ref}: push failed without an unpushed commit; checkout removed"
             if status == "pushfail":
