@@ -9,9 +9,16 @@ import sys
 import uuid
 from pathlib import Path
 
+_CLOSED_SYSTEM_HELPERS = frozenset({"(sd-pam)", "ssh-agent", "sshd", "sshd-session", "systemd"})
+
 
 class Unavailable(Exception):
     """The local descriptor scan could not be completed safely."""
+
+
+def _closed_system_helper(process: Path) -> bool:
+    """The kernel keeps session, login and key helpers closed even to their own user."""
+    return (process / "comm").read_text(encoding="utf-8").strip() in _CLOSED_SYSTEM_HELPERS
 
 
 def _darwin_writers(rollout: Path) -> set[int]:
@@ -51,7 +58,8 @@ def _darwin_writers(rollout: Path) -> set[int]:
 def rollout_writers(home: Path, thread: str, *, proc: Path = Path("/proc")) -> set[int]:
     """Return local same-user PIDs with this exact rollout open for writing.
 
-    An unreadable process or ambiguous rollout refuses; absence cannot prove
+    An unreadable process or ambiguous rollout refuses, except a known system
+    helper that never opens a rollout; absence cannot prove
     anything about another host or a server without an open descriptor.
     """
     if not (sys.platform.startswith("linux") or sys.platform == "darwin"):
@@ -96,6 +104,9 @@ def rollout_writers(home: Path, thread: str, *, proc: Path = Path("/proc")) -> s
                         continue
             except FileNotFoundError:
                 continue
+            except PermissionError:
+                if not _closed_system_helper(process):
+                    raise
         after = paths[0].stat()
         if (after.st_dev, after.st_ino) != (target.st_dev, target.st_ino):
             raise ValueError("rollout changed during scan")
