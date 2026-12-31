@@ -1,0 +1,1 @@
+- Restarting a Codex session started by an older session script no longer refuses with "Codex pane or generation changed": the recorded pair of pane token and run generation proves the pane.

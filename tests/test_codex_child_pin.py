@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from ai_cli import session_registry
 from ai_cli import session_restart as restart
 
 THREAD = "11111111-1111-4111-8111-111111111111"
@@ -270,3 +271,14 @@ def test_headless_pin_requires_digest_even_if_receipt_is_legacy(world):
     receipt.write_text(json.dumps(data))
     with pytest.raises(restart.Refusal):
         restart.codex_pinned_launch_mode("cx-example", THREAD)
+
+
+@pytest.mark.parametrize(("session_id", "expected"), [("$3", (0, THREAD)), ("$4", (1, ""))])
+def test_an_older_scripts_pane_token_counts_only_for_its_recorded_session(world, monkeypatch, session_id, expected):
+    recorded = {"pid": 7, "generation": "gen", "tmux": {"session_id": "$3", "generation": "old-token"}}
+    row = {"name": "cx-example", "kind": "local", "generation": "gen", "supervisor_identity": recorded}
+    monkeypatch.setattr(session_registry, "load_registry", lambda: {"sessions": [row]})
+    monkeypatch.setattr(
+        restart, "_run", lambda argv: session_id if argv[-1] == "#{session_id}" else "cx-example\t%42\t7\told-token"
+    )
+    assert restart.codex_child_pin("cx-example") == expected
