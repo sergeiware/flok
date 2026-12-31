@@ -35,6 +35,34 @@ def test_only_writable_descriptors_count(tmp_path, monkeypatch, mode, expected):
     assert holders.rollout_writers(home, THREAD, proc=proc) == expected
 
 
+@pytest.mark.parametrize(
+    ("name", "refuses"), [("(sd-pam)", False), ("ssh-agent", False), ("systemd", False), ("codex", True)]
+)
+@pytest.mark.parametrize("closed", ["fd", "5"])
+def test_only_a_system_helper_may_keep_its_descriptors_closed(tmp_path, monkeypatch, name, refuses, closed):
+    monkeypatch.setattr(holders.sys, "platform", "linux")
+    home, proc, rollout = setup_proc(tmp_path, os.O_RDWR)
+    helper = proc / "77"
+    (helper / "fd").mkdir(parents=True)
+    (helper / "fd" / "5").symlink_to(rollout)
+    (helper / "comm").write_text(f"{name}\n", encoding="utf-8")
+    target = helper / "fd" if closed == "fd" else helper / "fd" / "5"
+    guarded = "iterdir" if closed == "fd" else "stat"
+    original = getattr(holders.Path, guarded)
+
+    def denied(path, *args, **options):
+        if path == target:
+            raise PermissionError(13, "Permission denied")
+        return original(path, *args, **options)
+
+    monkeypatch.setattr(holders.Path, guarded, denied)
+    if refuses:
+        with pytest.raises(holders.Unavailable):
+            holders.rollout_writers(home, THREAD, proc=proc)
+    else:
+        assert holders.rollout_writers(home, THREAD, proc=proc) == {123}
+
+
 def test_descriptor_without_flags_refuses(tmp_path, monkeypatch):
     monkeypatch.setattr(holders.sys, "platform", "linux")
     home, proc, _ = setup_proc(tmp_path, os.O_RDWR)
