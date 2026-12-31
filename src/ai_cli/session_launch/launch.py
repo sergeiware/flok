@@ -263,6 +263,11 @@ def _report_detached_launch(
         _split_attach(session_name, reporter)
 
 
+def _forwarded_color_command(coloured: bool, command: str) -> str:
+    """``command`` for the remote shell, carrying this terminal's colour decision when it shows colour."""
+    return f"{_out.FORWARDED_COLOR_ENV}=1 {command}" if coloured else command
+
+
 def _caller_terminal_tty() -> str:
     """The tty of the terminal pane this launch was typed in, or "".
 
@@ -773,7 +778,10 @@ def _launch_on_remote_host(
     # when the shell is a non-interactive login shell (<remote_shell> -l -c)
     # that does not source the shell's rc file where the uv env PATH setup
     # typically lives.
-    remote_cmd = f'export PATH="$HOME/.local/bin:$PATH"; ai {engine} --is-remote --project-prefix {shlex.quote(remote_prefix)} --project {shlex.quote(remote_project)}'
+    remote_ai = (
+        f"ai {engine} --is-remote --project-prefix {shlex.quote(remote_prefix)} --project {shlex.quote(remote_project)}"
+    )
+    remote_cmd = f'export PATH="$HOME/.local/bin:$PATH"; {_forwarded_color_command(_out.wants_color(), remote_ai)}'
     # The firstmate arguments (``--firstmate`` and its home options): the remote
     # ``ai`` resolves, checks and registers the chief against its own machine.
     for _remote_arg in remote_args or []:

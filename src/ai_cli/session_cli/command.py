@@ -94,6 +94,8 @@ def _session_command(engine: str):
         # The remote side of -R prints its own launcher lines beside the launching machine's;
         # each is marked with this host so the two headers are told apart.
         previous_origin = _out.set_origin(_session_naming.host_id() or "host") if is_remote else None
+        color_forwarded = os.environ.pop(_out.FORWARDED_COLOR_ENV, "") == "1" and is_remote
+        previous_color = _out.set_color_forwarded(color_forwarded)
         # Startup hooks happen only when launching a new session.
         launch_log = create_launch_log(name or engine, entry="ai c --is-remote" if is_remote else "ai c")
         launch_log.install_stderr()
@@ -165,6 +167,8 @@ def _session_command(engine: str):
                 if reexec:
                     ai_bin = _config.ai_command()
                     os.environ[_install._LAUNCH_REEXEC_ENV] = "1"
+                    if color_forwarded:
+                        os.environ[_out.FORWARDED_COLOR_ENV] = "1"
                     if launch_reason:
                         # The continuation is this same launch, so it takes this reason again.
                         os.environ[_engine_command._LAUNCH_REASON_VAR] = launch_reason
@@ -226,6 +230,7 @@ def _session_command(engine: str):
             _out.attach_file_sink(previous_file_sink)
             if previous_origin is not None:
                 _out.set_origin(previous_origin)
+            _out.set_color_forwarded(previous_color)
             # Released here, not at process exit: Windows refuses to delete or prune a
             # file another handle still holds, and a launch that returns may be followed
             # by another in the same process.

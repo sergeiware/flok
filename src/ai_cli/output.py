@@ -235,9 +235,26 @@ def color_allowed() -> bool:
     return not os.environ.get("NO_COLOR") and os.environ.get("TERM", "").lower() != "dumb"
 
 
+FORWARDED_COLOR_ENV = "AI_CLI_FORWARDED_COLOR"
+
+_color_forwarded = False
+
+
+def set_color_forwarded(forwarded: bool) -> bool:
+    """Take the launching terminal's colour decision for piped output; give back the previous value.
+
+    The remote side of ``-R`` pipes its stderr into a diagnostic file, so it cannot see that terminal.
+    """
+    global _color_forwarded
+    with _lock:
+        previous, _color_forwarded = _color_forwarded, forwarded
+    return previous
+
+
 def wants_color(stream: TextIO | None = None) -> bool:
     """True when styling should reach ``stream`` (stderr when omitted)."""
-    return color_allowed() and _is_tty(stream if stream is not None else sys.stderr)
+    target = stream if stream is not None else sys.stderr
+    return color_allowed() and (_is_tty(target) or (_color_forwarded and target is not sys.stdout))
 
 
 def inert(text: str) -> str:

@@ -4,6 +4,10 @@ All notable changes to `flok` are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- The remote launcher of `-R` keeps colour on its own lines when your terminal shows colour.
+
 ## [0.11.0] - 2026-12-30
 
 ### Added
