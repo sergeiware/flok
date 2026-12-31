@@ -666,17 +666,34 @@ The result: the Session Name field in iTerm2's Edit Session → General tab is a
 
 #### Reuse before a new session
 
-A launch with a new name is refused, before any name is reserved, while a stopped or
-exited session of the same client and repo can be resumed here or on a host group peer.
-The refusal prints each resume command. Sessions whose name ends in a number are never
-offered. It covers every client, `-R`, `-B` and `-d` launches; `-r`, `-t` and relaunches
-are not checked. An unreachable peer does not block, and neither does a busy one when
-`[sessions_reuse] busy_command` exits 2 there.
-
+A launch with a new name is refused, before any name is reserved, while a session of the
+same client and repo can be resumed here or on a host group peer. The first line of the
+refusal is the command to run: a stopped session's resume, or, when only running ones
+exist, `ai locate-session TITLE`, which prints how to send that session work. Sessions whose
+name ends in a number are never offered. It covers every client, `-R`, `-B` and `-d`
+launches; `-r`, `-t` and relaunches are not checked. An unreachable peer does not block.
 A launch is also refused when the session list cannot be read.
 
-`-O`/`--new-session-override "REASON"` starts a new session anyway. The reason is
-appended to `new-session-overrides.jsonl` in the state directory.
+A person at a terminal starts a new session anyway with `-O`/`--new-session-override
+"REASON"`. Running sessions are not offered to a person, and a peer that is too busy
+(`[sessions_reuse] busy_command` exits 2 there) does not block.
+
+An AI session cannot override with a reason. It gets a new session only when:
+
+- `-O TASK` names a task that `[sessions_reuse] approval_command`, run as
+  `<command> --task TASK`, accepts as the owner's own request for a new
+  session. With no command configured every AI session is refused. A task allows one.
+- no session can be resumed, or the latest resume of each session on this machine failed.
+  The launcher records that itself in `resume-attempts.jsonl` in the state directory.
+
+Overrides are appended to `new-session-overrides.jsonl` in the state directory.
+
+#### Resuming a session whose conversation is not on this machine
+
+`ai c NAME -r`, `ai cx NAME -r` and `ai g NAME -r` first check that the conversation is
+here; a compressed Codex rollout (`.jsonl.zst`) counts. When it is not, the
+`[resume_restore]` command restores it and the launch goes on. When it cannot be had,
+nothing is started. See [Restoring a transcript](../guides/resume-restore.md).
 
 #### Descriptive slugs need the owner's approval
 

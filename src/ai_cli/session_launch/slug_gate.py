@@ -201,18 +201,17 @@ def _refusal(what: str, slug: str, agent: str, why: str, alternative: list[str])
     )
 
 
-def _approval_problem(config: dict, slug: str, task: str) -> str:
-    """Why ``task`` does not approve ``slug``, or an empty string when it does."""
-    argv = config.get("session_slug", {}).get("approval_command")
+def approval_problem(config: dict, *, section: str, task: str, option: str, args: list[str], what: str) -> str:
+    """Why the ``[section] approval_command`` does not approve ``what`` with ``task``, or an empty string."""
+    argv = config.get(section, {}).get("approval_command")
     if not argv or not isinstance(argv, list) or not all(isinstance(word, str) and word for word in argv):
         return (
-            f"{APPROVAL_OPT} cannot be checked: [session_slug] approval_command is not set to a list of words "
-            "on this machine."
+            f"{option} cannot be checked: [{section}] approval_command is not set to a list of words on this machine."
         )
     try:
         argv = [str(Path(argv[0]).expanduser()), *argv[1:]]
         done = subprocess.run(
-            [*argv, "--task", task, "--slug", slug],
+            [*argv, "--task", task, *args],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -225,7 +224,7 @@ def _approval_problem(config: dict, slug: str, task: str) -> str:
     if done.returncode == 0:
         return ""
     said = (done.stderr.strip() or done.stdout.strip() or f"exit {done.returncode}").splitlines()[-1]
-    return f"{task} does not approve this slug: {said}"
+    return f"{task} does not approve {what}: {said}"
 
 
 def _record(entry: dict) -> Path:
@@ -249,7 +248,13 @@ def _require(
     reporter: LaunchReporter,
 ) -> None:
     task = approval.strip()
-    problem = _approval_problem(config, slug, task) if task else ""
+    problem = (
+        approval_problem(
+            config, section="session_slug", task=task, option=APPROVAL_OPT, args=["--slug", slug], what="this slug"
+        )
+        if task
+        else ""
+    )
     if problem or not task:
         reporter.error("session", _refusal(what, slug, agent, problem, alternative))
         sys.exit(1)

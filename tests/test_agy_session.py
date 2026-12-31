@@ -3259,6 +3259,9 @@ def _write_agy_slot_record(state_dir: Path, slot: str, cwd: Path) -> Path:
     sessions_dir = state_dir / "sessions"
     sessions_dir.mkdir(parents=True, exist_ok=True)
     record_path = sessions_dir / f"{slot}.agy.json"
+    store = session_clients.Antigravity().conversations_dir()
+    store.mkdir(parents=True, exist_ok=True)
+    (store / "11111111-2222-4333-8444-555555555555.db").touch()
     record_path.write_text(
         json.dumps(
             {

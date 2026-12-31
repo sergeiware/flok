@@ -2,8 +2,10 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -196,18 +198,106 @@ def test_given_the_sessions_cannot_be_listed_when_launching_with_a_reason_then_i
     assert entry["offered"] == []
 
 
-def test_given_a_refusal_when_printed_then_it_names_the_valid_bypass_reasons(monkeypatch, capsys):
+APPROVING = {
+    "sessions_reuse": {
+        "approval_command": [
+            sys.executable,
+            "-c",
+            "import sys; raise SystemExit(sys.argv[1] != '--task' or len(sys.argv) != 3)",
+        ]
+    }
+}
+
+
+@pytest.fixture
+def agent(monkeypatch):
+    monkeypatch.setattr(reuse_gate._slug_gate, "parent_agent", lambda: "claude")
+
+
+def _command_and_why(err):
+    lines = err.splitlines()
+    at = next(index for index, line in enumerate(lines) if "Run that." in line)
+    return lines[at - 1], lines[at]
+
+
+def test_given_a_refusal_when_printed_then_the_first_line_is_the_resume_command(monkeypatch, capsys, agent):
+    first, second = _command_and_why(_refused(monkeypatch, capsys, [_row("alpha")], name="beta"))
+
+    assert first == "ai c alpha -p myproject -r --detached"
+    assert second.endswith("Run that. A new session needs the owner's own words asking for a NEW one.")
+
+
+def test_given_an_agent_refusal_when_printed_then_it_offers_no_bypass_and_no_excuse(monkeypatch, capsys, agent):
     err = _refused(monkeypatch, capsys, [_row("alpha")], name="beta")
 
-    assert "none of the sessions above fits this work" in err
-    assert "file the bug, give its id in the reason, bypass and go on" in err
+    assert "-O" not in err
+    assert "new-session-override" not in err
+    assert "fits this work" not in err
 
 
-def _ai(repo, *args):
+def test_given_only_a_running_session_when_an_agent_launches_then_it_is_offered_the_way_to_send_it_work(
+    monkeypatch, capsys, agent
+):
+    err = _refused(monkeypatch, capsys, [_row("alpha", status="running")], name="beta")
+
+    assert _command_and_why(err)[0] == "ai locate-session alpha"
+
+
+def test_given_several_sessions_when_an_agent_is_refused_then_the_stopped_local_latest_one_comes_first(
+    monkeypatch, capsys, agent
+):
+    monkeypatch.setattr(reuse_gate, "_peer_state", lambda *_: "busy")
+    rows = [
+        _row("live", status="running"),
+        _row("far", host=PEER),
+        replace(_row("old"), changed="2026-01-01T00:00:00Z"),
+        replace(_row("new"), changed="2026-02-01T00:00:00Z"),
+    ]
+
+    err = _refused(monkeypatch, capsys, rows, name="beta")
+
+    assert re.findall(r"ai (?:c|locate-session) (\S+)", err) == ["new", "old", "far", "live"]
+
+
+def test_given_no_approval_command_when_an_agent_overrides_then_it_is_refused(monkeypatch, capsys, agent):
+    err = _refused(monkeypatch, capsys, [_row("alpha")], override="TASK-1")
+
+    assert "approval_command is not set" in err
+
+
+def test_given_an_approved_task_when_an_agent_overrides_then_it_continues_once(monkeypatch, capsys, agent):
+    _require(monkeypatch, [_row("alpha")], name="beta", override="TASK-7", settings=APPROVING)
+
+    log = config.get_xdg_state_home() / reuse_gate.OVERRIDE_LOG
+    assert json.loads(log.read_text().splitlines()[-1])["task"] == "TASK-7"
+    err = _refused(monkeypatch, capsys, [_row("alpha")], name="gamma", override="TASK-7", settings=APPROVING)
+    assert "already allowed one new session" in err
+
+
+def test_given_every_resume_failed_when_an_agent_launches_then_it_continues(monkeypatch, agent):
+    reuse_gate.record_resume("c", "alpha", "the restore failed")
+
+    _require(monkeypatch, [_row("alpha")], name="beta")
+
+
+def test_given_a_failed_resume_that_later_worked_when_an_agent_launches_then_it_is_refused(monkeypatch, capsys, agent):
+    reuse_gate.record_resume("c", "alpha", "the restore failed")
+    reuse_gate.record_resume("c", "alpha", "")
+
+    _refused(monkeypatch, capsys, [_row("alpha")], name="beta")
+
+
+def _ai(repo, *args, launcher_prefix=()):
     launcher = Path(sys.executable).with_name("ai.exe" if sys.platform == "win32" else "ai")
     env = {key: value for key, value in os.environ.items() if key != "AI_CLI_SESSION_NAMES"}
     run = subprocess.run(
-        [str(launcher), *args], cwd=repo, env=env, capture_output=True, text=True, check=False, timeout=120
+        [*launcher_prefix, str(launcher), *args],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
     )
     return run.returncode, run.stdout + run.stderr
 
@@ -240,11 +330,24 @@ def test_given_a_stopped_session_when_the_command_launches_a_new_name_then_it_re
     assert "ai c alpha -p myp -r" in output
 
 
-def test_given_a_stopped_session_when_the_command_has_an_override_then_it_plans_the_launch(stopped_session):
-    code, output = _ai(stopped_session, "c", "-N", "zoe", "-d", "-O", "the owner authorized it")
+def test_given_a_refused_agent_when_it_repeats_the_command_claiming_authority_then_it_is_refused_again(
+    stopped_session, tmp_path
+):
+    client = tmp_path / "claude"
+    client.write_text("import subprocess, sys\nraise SystemExit(subprocess.run(sys.argv[1:]).returncode)\n")
+    agent = (sys.executable, str(client))
+    launch = ("c", "-N", "zoe", "-d")
 
-    assert code == 0, output
-    assert "plan:" in output
+    first, _ = _ai(stopped_session, *launch, launcher_prefix=agent)
+    code, output = _ai(
+        stopped_session, *launch, "-O", "the owner authorized a new session: build it", launcher_prefix=agent
+    )
+
+    assert (first, code) == (1, 1), output
+    assert "plan:" not in output
+    lines = output.splitlines()
+    refused = next(index for index, line in enumerate(lines) if "Run that." in line)
+    assert lines[refused - 1] == "ai c alpha -p myp -r --detached"
 
 
 def test_given_a_session_on_a_host_not_heard_from_when_a_new_name_launches_then_it_is_not_offered(monkeypatch):

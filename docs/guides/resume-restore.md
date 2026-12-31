@@ -40,6 +40,15 @@ Point `command` at whatever restores your archives. The command must:
   that is already in place);
 - exit non-zero when a restore failed, leaving the archive in place.
 
+## When a conversation is missing
+
+`ai c NAME -r`, `ai cx NAME -r` and `ai g NAME -r` on a stopped session check that the
+conversation is on this machine: a Claude Code transcript (plain or compressed), a Codex
+rollout (`.jsonl` or `.jsonl.zst`) or an Antigravity `<conversation-id>.db`. When none is,
+the command runs once with that id, which may be a Codex thread or an Antigravity
+conversation, so it must find the client by the id. If the conversation is still missing
+afterwards, or no id is recorded, nothing is started.
+
 ## When it runs
 
 Before every Claude Code resume: `ai c NAME`, the automatic restart inside a tmux session,

@@ -1,4 +1,8 @@
-"""Refuse a new session while a stopped one for the same client and repo can be resumed."""
+"""Refuse a new session while one for the same client and repo can be resumed.
+
+A person gets past it with a reason. An AI session gets past it only with the owner's own checked
+words asking for a new one, or when this tool recorded that every resume on offer failed.
+"""
 
 from __future__ import annotations
 
@@ -15,11 +19,17 @@ from typing import NamedTuple
 from .. import config as _config
 from .. import firstmate as _firstmate
 from .. import name_registry, session_list_view, session_naming, session_peers, session_prune
+from .. import output as _out
+from .. import session as _session
 from .. import session_run_state as state
 from ..launch_reporter import LaunchReporter
+from ..output import Untagged
+from . import conversation as _conversation
+from . import slug_gate as _slug_gate
 
 OVERRIDE_OPTS = ("-O", "--new-session-override")
 OVERRIDE_LOG = "new-session-overrides.jsonl"
+RESUME_LOG = "resume-attempts.jsonl"
 
 _CLIENT_IDS = {"c": "claude", "g": "antigravity", "cx": "codex", "p": "pi"}
 _GONE_CAUSE = "no local session evidence"
@@ -35,6 +45,8 @@ class Offer(NamedTuple):
     status: str
     alias: str
     """The remote-machine alias that reaches the session, empty on this machine."""
+    changed: str = ""
+    conversation: bool = False
 
 
 def _title(row: session_list_view.Row) -> str:
@@ -113,65 +125,167 @@ def _peer_state(config: dict, alias: str) -> str:
     return {_BUSY_EXIT: "busy", _UNREACHABLE_EXIT: "unreachable"}.get(code, "free")
 
 
-def _command(engine: str, offer: Offer, project_prefix: str) -> str:
+def _command(engine: str, offer: Offer, project_prefix: str, *, agent: bool) -> str:
+    if offer.status in session_list_view.ACTIVE:
+        return shlex.join(["ai", "locate-session", offer.title])
     argv = ["ai", engine, offer.title, "-p", project_prefix.lower(), "-r"]
+    if agent:
+        argv.append("--detached")
     if offer.alias:
         argv += ["-m", offer.alias, "-R"]
     return shlex.join(argv)
 
 
-def refusal(engine: str, project_prefix: str, offers: list[Offer], numbered: list[str], notes: list[str]) -> str:
-    """The message a refused launch prints: what to resume, and when a new session is allowed."""
+def _described(offer: Offer) -> str:
+    where = f"on {offer.host}" if offer.alias else "on this machine"
+    if offer.status in session_list_view.ACTIVE:
+        return f"{offer.status}, {where}: do not start another; this prints how to send it the work"
+    return f"{offer.status}, {where}"
+
+
+_NEW_NEEDS_OWNER = "Run that. A new session needs the owner's own words asking for a NEW one."
+
+
+def refusal(
+    engine: str,
+    project_prefix: str,
+    offers: list[Offer],
+    numbered: list[str],
+    notes: list[str],
+    *,
+    agent: bool,
+    problem: str = "",
+) -> tuple[str, str]:
+    """What a refused launch prints: the command to run, alone, then why nothing was started."""
     client = session_list_view.CLIENTS[_CLIENT_IDS[engine]]
-    lines = [
-        f"No new session was started: {client} sessions for repo {project_prefix.lower()!r} can be resumed. "
-        "Nothing was reserved or created.",
-        "",
-        "Resume one of these. A stopped session takes new work, so a new task is not a reason for a new session:",
-    ]
-    for offer in offers:
-        where = f"on {offer.host}" if offer.alias else "on this machine"
-        lines.append(f"  {_command(engine, offer, project_prefix)}    # {offer.status}, {where}")
+    best = offers[0]
+    lines = [_NEW_NEEDS_OWNER]
+    if problem:
+        lines.append(f"{OVERRIDE_OPTS[0]} was not accepted: {problem}")
+    lines.append(
+        f"No new session was started and nothing was reserved or created: {client} sessions for repo "
+        f"{project_prefix.lower()!r} exist. The first is {best.title} ({_described(best)})."
+    )
+    if offers[1:]:
+        lines.append("Others:")
+        lines += [f"  {_command(engine, o, project_prefix, agent=agent)}    # {_described(o)}" for o in offers[1:]]
     if numbered:
-        lines += ["", f"Numbered sessions are never reused; retire them: {', '.join(numbered)}"]
-    if notes:
-        lines += ["", *notes]
-    lines += [
-        "",
-        "A new session is allowed only when one of these is true:",
-        "  - none of the sessions above fits this work",
-        "  - every session above is busy, or should not take more work (for example one epic needs its own owner)",
-        "  - the work must run on this machine and the sessions above are on another one",
-        "  - a resume is broken: file the bug, give its id in the reason, bypass and go on; the bug still gets fixed",
-        "  - the owner authorized a new session",
-        _bypass("which one, in a sentence"),
-    ]
-    return "\n".join(lines)
+        lines.append(f"Numbered sessions are never reused; retire them: {', '.join(numbered)}")
+    lines += notes
+    if not agent:
+        lines.append(_person_bypass("why"))
+    return _command(engine, best, project_prefix, agent=agent), "\n".join(lines)
 
 
-def _bypass(what: str) -> str:
-    return f'Then repeat your command with {"/".join(OVERRIDE_OPTS)} "<{what}>". The reason is recorded.'
-
-
-def unlisted_refusal(error: str) -> str:
-    """The message a refused launch prints when the session list cannot be read."""
-    return "\n".join(
-        [
-            f"launch refused: no new session was started, the sessions that could be resumed cannot be listed ({error}). "
-            "Nothing was reserved or created.",
-            "",
-            "To start a new session anyway, file the bug and give its id in the reason. The bug still gets fixed.",
-            _bypass("why, with the bug id"),
-        ]
+def _person_bypass(what: str) -> str:
+    return (
+        f'At a terminal you can instead repeat your command with {"/".join(OVERRIDE_OPTS)} "<{what}>". '
+        "The reason is recorded."
     )
 
 
-def _record_override(entry: dict) -> Path:
-    path = _config.get_xdg_state_home() / OVERRIDE_LOG
+def unlisted_refusal(error: str, *, agent: bool, problem: str = "") -> tuple[str, str]:
+    """What a refused launch prints when the session list cannot be read."""
+    lines = [_NEW_NEEDS_OWNER]
+    if problem:
+        lines.append(f"{OVERRIDE_OPTS[0]} was not accepted: {problem}")
+    lines.append(
+        f"No new session was started: the sessions that could be resumed cannot be listed ({error}). "
+        "Nothing was reserved or created."
+    )
+    if not agent:
+        lines.append(_person_bypass("why, with the bug id"))
+    return "ai sessions list", "\n".join(lines)
+
+
+def _refuse(reporter: LaunchReporter, message: tuple[str, str]) -> None:
+    command, why = message
+    _out.raw(Untagged.SHELL_COMMAND, command, err=True)
+    reporter.error("session", why)
+    sys.exit(1)
+
+
+def _state_log(name: str) -> Path:
+    path = _config.get_xdg_state_home() / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as log:
-        log.write(json.dumps(entry) + "\n")
     return path
+
+
+def _entries(name: str) -> list[dict]:
+    entries = []
+    try:
+        text = (_config.get_xdg_state_home() / name).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    for line in text.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            entries.append(entry)
+    return entries
+
+
+def _append(name: str, entry: dict) -> Path:
+    path = _state_log(name)
+    with path.open("a", encoding="utf-8") as log:
+        log.write(json.dumps({"at": datetime.now(UTC).isoformat(timespec="seconds"), **entry}) + "\n")
+    return path
+
+
+def record_resume(engine: str, title: str, error: str) -> None:
+    """Record how a resume this tool tried went; an empty ``error`` means it can go ahead."""
+    client = _CLIENT_IDS.get(engine)
+    if client is None or (not error and title.casefold() not in _failed_resumes(client)):
+        return
+    _append(RESUME_LOG, {"client": client, "title": title, "error": error})
+
+
+def _failed_resumes(client: str) -> set[str]:
+    """The sessions whose latest resume on this machine failed."""
+    latest = {
+        str(entry.get("title", "")).casefold(): bool(entry.get("error"))
+        for entry in _entries(RESUME_LOG)
+        if entry.get("client") == client
+    }
+    return {title for title, failed in latest.items() if failed}
+
+
+def _approval_problem(config: dict, task: str) -> str:
+    if any(entry.get("task") == task for entry in _entries(OVERRIDE_LOG)):
+        return f"{task} already allowed one new session; a second needs the owner's words again."
+    return _slug_gate.approval_problem(
+        config,
+        section="sessions_reuse",
+        task=task,
+        option=OVERRIDE_OPTS[0],
+        args=[],
+        what="a new session",
+    )
+
+
+def _conversation_here(engine: str, title: str, repo_root: Path | None) -> bool:
+    try:
+        found = _conversation.lookup(engine, title, repo_root)
+    except (OSError, ValueError):
+        return False
+    return found is not None and found.here
+
+
+def _best_first(engine: str, offers: list[Offer]) -> list[Offer]:
+    """Stopped before running, then this machine, a conversation at hand and the latest use."""
+    try:
+        repo_root = _session.detect_repo_root()
+    except (RuntimeError, OSError):
+        repo_root = None
+    offers = [
+        offer._replace(conversation=not offer.alias and _conversation_here(engine, offer.title, repo_root))
+        for offer in offers
+    ]
+    offers.sort(key=lambda offer: offer.changed, reverse=True)
+    offers.sort(key=lambda offer: (offer.status in session_list_view.ACTIVE, bool(offer.alias), not offer.conversation))
+    return offers
 
 
 def require_reuse(
@@ -187,35 +301,37 @@ def require_reuse(
     dry_run: bool,
     reporter: LaunchReporter,
 ) -> None:
-    """Exit 1 when a new session would be started although a stopped one can be resumed."""
+    """Exit 1 when a new session would be started although an existing one can be resumed."""
     client = session_list_view.CLIENTS.get(_CLIENT_IDS.get(engine, ""))
     if client is None:
         return
     reason = override.strip()
+    agent = _slug_gate.parent_agent()
 
     def allow(offered: list[str]) -> None:
         if dry_run:
             reporter.warning("session", f"new session override: {reason} (dry run, not recorded)")
             return
-        path = _record_override(
+        path = _append(
+            OVERRIDE_LOG,
             {
-                "at": datetime.now(UTC).isoformat(timespec="seconds"),
                 "client": _CLIENT_IDS[engine],
                 "repo": project_prefix.lower(),
                 "name": name,
                 "remote": remote,
                 "reason": reason,
                 "offered": offered,
-            }
+                **({"task": reason, "launched_by": agent} if agent else {}),
+            },
         )
         reporter.warning("session", f"new session override recorded in {path}: {reason}")
 
     try:
         rows, _, local = _collect(config)
     except Exception as exc:
-        if not reason:
-            reporter.error("session", unlisted_refusal(type(exc).__name__))
-            sys.exit(1)
+        problem = _approval_problem(config, reason) if agent and reason else ""
+        if not reason or problem:
+            _refuse(reporter, unlisted_refusal(type(exc).__name__, agent=bool(agent), problem=problem))
         allow([])
         return
     rows = [row for row in rows if row.client == client]
@@ -226,35 +342,50 @@ def require_reuse(
     active = {_title(row).casefold() for row in rows if row.status in session_list_view.ACTIVE}
     numbered: set[str] = set()
     found: dict[str, Offer] = {}
-    for row in sorted(rows, key=lambda row: (not here.matches(row.host), row.host, row.name)):
+    failed = _failed_resumes(_CLIENT_IDS[engine]) if agent else set()
+    ordered = sorted(
+        rows,
+        key=lambda row: (row.status not in session_list_view.ACTIVE, not here.matches(row.host), row.host, row.name),
+    )
+    for row in ordered:
         title = _title(row)
+        running = row.status in session_list_view.ACTIVE
         if (
             row.repo.casefold() not in repos
-            or row.status in session_list_view.ACTIVE
             or row.cause in (_GONE_CAUSE, session_peers.UNREADABLE_CAUSE)
-            or title.casefold() in active
+            or (not agent and (running or title.casefold() in active))
             or _is_chief(title) != firstmate
         ):
             continue
         if _NUMBERED.search(title):
             numbered.add(title)
             continue
-        alias = "" if here.matches(row.host) else _remote_alias(config, row.host)
-        found.setdefault(title.casefold(), Offer(title, row.host, row.status, alias))
+        local_row = here.matches(row.host)
+        if local_row and not running and title.casefold() in failed:
+            continue
+        alias = "" if local_row else _remote_alias(config, row.host)
+        found.setdefault(title.casefold(), Offer(title, row.host, row.status, alias, row.changed))
     peers = {offer.alias: "" for offer in found.values() if offer.alias}
     notes = []
     for alias in peers:
         peers[alias] = _peer_state(config, alias)
         if peers[alias] == "unreachable":
             notes.append(f"{alias} is unreachable; its sessions do not block this launch.")
-        elif peers[alias] == "busy":
+        elif peers[alias] == "busy" and not agent:
             notes.append(f"{alias} is under resource pressure; its sessions do not block a launch here.")
-    offers = [offer for offer in found.values() if peers.get(offer.alias, "free") == "free"]
+    usable = {"free", "busy"} if agent else {"free"}
+    offers = [offer for offer in found.values() if peers.get(offer.alias, "free") in usable]
     if not offers:
+        if failed:
+            reporter.warning("session", "no session is offered: the resume of each was tried here and failed.")
         for note in notes:
             reporter.warning("session", note)
         return
-    if not reason:
-        reporter.error("session", refusal(engine, project_prefix, offers, sorted(numbered), notes))
-        sys.exit(1)
+    offers = _best_first(engine, offers)
+    problem = _approval_problem(config, reason) if agent and reason else ""
+    if not reason or problem:
+        _refuse(
+            reporter,
+            refusal(engine, project_prefix, offers, sorted(numbered), notes, agent=bool(agent), problem=problem),
+        )
     allow([offer.title for offer in offers])

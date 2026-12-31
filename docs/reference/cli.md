@@ -328,7 +328,7 @@ Arguments:
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote  [default: ""] |
 | `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-l` | `--slug-approval` | `TASK` | The task that quotes the owner's approval of a descriptive slug in NAME; an AI session needs it, a person at a terminal does not  [default: ""] |
-| `-O` | `--new-session-override` | `REASON` | Start a new session although a reusable one exists for this repo; REASON says why and is recorded  [default: ""] |
+| `-O` | `--new-session-override` | `REASON` | Start a new session although one can be resumed for this repo. A person gives a REASON; an AI session gives the task that quotes the owner asking for a new one  [default: ""] |
 | `-R` | `--remote` |  | Run session on the default remote machine |
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
@@ -564,7 +564,7 @@ Arguments:
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote  [default: ""] |
 | `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-l` | `--slug-approval` | `TASK` | The task that quotes the owner's approval of a descriptive slug in NAME; an AI session needs it, a person at a terminal does not  [default: ""] |
-| `-O` | `--new-session-override` | `REASON` | Start a new session although a reusable one exists for this repo; REASON says why and is recorded  [default: ""] |
+| `-O` | `--new-session-override` | `REASON` | Start a new session although one can be resumed for this repo. A person gives a REASON; an AI session gives the task that quotes the owner asking for a new one  [default: ""] |
 | `-R` | `--remote` |  | Run session on the default remote machine |
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
@@ -740,7 +740,7 @@ Arguments:
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote  [default: ""] |
 | `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-l` | `--slug-approval` | `TASK` | The task that quotes the owner's approval of a descriptive slug in NAME; an AI session needs it, a person at a terminal does not  [default: ""] |
-| `-O` | `--new-session-override` | `REASON` | Start a new session although a reusable one exists for this repo; REASON says why and is recorded  [default: ""] |
+| `-O` | `--new-session-override` | `REASON` | Start a new session although one can be resumed for this repo. A person gives a REASON; an AI session gives the task that quotes the owner asking for a new one  [default: ""] |
 | `-R` | `--remote` |  | Run session on the default remote machine |
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
@@ -1201,7 +1201,7 @@ Arguments:
 | `-m` | `--remote-machine` | `TEXT` | Remote-machine alias to use with -R/--remote  [default: ""] |
 | `-A` | `--split` |  | Start the session detached and attach it in a vertical iTerm2 split of this pane, keeping the focus here (macOS iTerm2; elsewhere the session is only started detached) |
 | `-l` | `--slug-approval` | `TASK` | The task that quotes the owner's approval of a descriptive slug in NAME; an AI session needs it, a person at a terminal does not  [default: ""] |
-| `-O` | `--new-session-override` | `REASON` | Start a new session although a reusable one exists for this repo; REASON says why and is recorded  [default: ""] |
+| `-O` | `--new-session-override` | `REASON` | Start a new session although one can be resumed for this repo. A person gives a REASON; an AI session gives the task that quotes the owner asking for a new one  [default: ""] |
 | `-R` | `--remote` |  | Run session on the default remote machine |
 | `-S` | `--session-names` |  | Use a first name for this launch |
 | `-u` | `--no-name` |  | With a label, drop the first name |
