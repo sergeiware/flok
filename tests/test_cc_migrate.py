@@ -9,9 +9,13 @@ resume to find it.
 """
 
 import json
+import os
+import shutil
+import sys
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
 from ai_cli.cc_migrate import (
     _rewrite_line,
@@ -20,6 +24,7 @@ from ai_cli.cc_migrate import (
     migrate_session,
     transcript_title,
 )
+from ai_cli.main import _cli_group
 
 
 def _record(**kw):
@@ -275,3 +280,149 @@ def test_migrate_given_title_mismatch_when_dest_name_differs_then_warns(roots):
     other.mkdir(parents=True)
     result = migrate_session(roots["repo"], other, title="myproject-2", claude_home=roots["home"])
     assert any("myproject-7" in w for w in result.warnings)
+
+
+def _source_transcript(roots):
+    return roots["src_dir"] / f"{roots['uuid']}.jsonl"
+
+
+def _mark_live(home, **record):
+    (home / "sessions").mkdir(parents=True, exist_ok=True)
+    (home / "sessions" / f"{os.getpid()}.json").write_text(json.dumps({"pid": os.getpid(), **record}))
+
+
+def test_migrate_given_same_source_and_destination_when_forced_then_refused_and_transcript_kept(roots):
+    before = _source_transcript(roots).read_bytes()
+    with pytest.raises(ValueError, match="same transcript"):
+        migrate_session(roots["repo"], roots["repo"], title="myproject-2", force=True, claude_home=roots["home"])
+    assert _source_transcript(roots).read_bytes() == before
+
+
+@pytest.mark.parametrize("identified_by", ["session_id", "name_and_cwd"])
+def test_migrate_given_running_session_when_migrated_then_refused_and_nothing_written(roots, identified_by):
+    if identified_by == "session_id":
+        _mark_live(roots["home"], sessionId=roots["uuid"], name="renamed", cwd=str(roots["repo"]))
+    else:
+        _mark_live(roots["home"], name="myproject-2", cwd=str(roots["repo"].resolve()))
+    with pytest.raises(ValueError, match="still running"):
+        migrate_session(roots["repo"], roots["worktree"], title="myproject-2", claude_home=roots["home"])
+    assert _source_transcript(roots).is_file()
+    assert not cc_project_dir(roots["worktree"], roots["home"]).exists()
+
+
+def test_migrate_command_given_running_session_when_invoked_then_exits_nonzero(roots, tmp_path, monkeypatch):
+    user_home = tmp_path / "user"
+    user_home.mkdir()
+    shutil.copytree(roots["home"], user_home / ".claude")
+    _mark_live(user_home / ".claude", sessionId=roots["uuid"], cwd=str(roots["repo"]))
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("USERPROFILE", str(user_home))
+    result = CliRunner().invoke(
+        _cli_group,
+        ["migrate-transcript", str(roots["worktree"]), "-s", str(roots["repo"]), "-u", roots["uuid"]],
+    )
+    assert result.exit_code == 1
+    assert "still running" in result.output
+
+
+def test_migrate_given_interrupted_copy_when_forced_then_previous_destination_is_intact(roots, monkeypatch):
+    dest_dir = cc_project_dir(roots["worktree"], roots["home"])
+    dest_dir.mkdir(parents=True)
+    occupied = dest_dir / f"{roots['uuid']}.jsonl"
+    occupied.write_text("occupied\n")
+
+    def interrupt(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "utime", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        migrate_session(roots["repo"], roots["worktree"], title="myproject-2", force=True, claude_home=roots["home"])
+    assert occupied.read_text() == "occupied\n"
+    assert list(dest_dir.iterdir()) == [occupied]
+    assert _source_transcript(roots).is_file()
+
+
+def _occupied_destination(roots):
+    dest_dir = cc_project_dir(roots["worktree"], roots["home"])
+    dest_dir.mkdir(parents=True)
+    (dest_dir / f"{roots['uuid']}.jsonl").write_text("occupied\n")
+    return dest_dir
+
+
+def _migrate(roots, **kwargs):
+    return migrate_session(roots["repo"], roots["worktree"], title="myproject-2", claude_home=roots["home"], **kwargs)
+
+
+def test_migrate_given_existing_destination_sidecar_when_forced_then_replaced_and_old_one_set_aside(roots):
+    dest_dir = _occupied_destination(roots)
+    (dest_dir / roots["uuid"]).mkdir()
+    (dest_dir / roots["uuid"] / "only-in-destination").write_text("keep")
+    _migrate(roots, force=True)
+    assert (dest_dir / roots["uuid"] / "tool-results" / "r1.json").is_file()
+    assert not (dest_dir / roots["uuid"] / roots["uuid"]).exists()
+    assert [p.read_text() for p in dest_dir.glob(f"{roots['uuid']}.replaced-*/only-in-destination")] == ["keep"]
+    assert not (roots["src_dir"] / roots["uuid"]).exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs unprivileged symlinks")
+def test_migrate_given_link_in_destination_sidecar_when_forced_then_link_target_untouched(roots, tmp_path):
+    dest_dir = _occupied_destination(roots)
+    outside = tmp_path / "outside.json"
+    outside.write_text("mine")
+    (dest_dir / roots["uuid"] / "tool-results").mkdir(parents=True)
+    (dest_dir / roots["uuid"] / "tool-results" / "r1.json").symlink_to(outside)
+    _migrate(roots, force=True)
+    assert outside.read_text() == "mine"
+
+
+def test_migrate_given_sidecar_copy_failure_when_forced_then_destination_and_source_intact(roots, monkeypatch):
+    dest_dir = _occupied_destination(roots)
+
+    def fail(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(shutil, "copytree", fail)
+    with pytest.raises(OSError, match="disk full"):
+        _migrate(roots, force=True)
+    assert [p.name for p in dest_dir.iterdir()] == [f"{roots['uuid']}.jsonl"]
+    assert (dest_dir / f"{roots['uuid']}.jsonl").read_text() == "occupied\n"
+    assert _source_transcript(roots).is_file()
+
+
+def test_migrate_given_record_appended_during_copy_when_moved_then_source_kept(roots, monkeypatch):
+    real_utime = os.utime
+
+    def append_then_utime(path, *args, **kwargs):
+        with _source_transcript(roots).open("a") as out:
+            out.write("late record\n")
+        real_utime(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "utime", append_then_utime)
+    with pytest.raises(ValueError, match="changed during migration"):
+        _migrate(roots)
+    assert "late record" in _source_transcript(roots).read_text()
+    assert (roots["src_dir"] / roots["uuid"]).is_dir()
+
+
+def test_migrate_given_destination_created_during_copy_when_not_forced_then_not_overwritten(roots, monkeypatch):
+    dest = cc_project_dir(roots["worktree"], roots["home"]) / f"{roots['uuid']}.jsonl"
+    real_utime = os.utime
+
+    def occupy_then_utime(path, *args, **kwargs):
+        dest.write_text("someone else\n")
+        real_utime(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "utime", occupy_then_utime)
+    with pytest.raises(ValueError, match="already exists"):
+        _migrate(roots)
+    assert dest.read_text() == "someone else\n"
+    assert _source_transcript(roots).is_file()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs unprivileged symlinks")
+def test_migrate_given_running_session_recorded_through_a_link_when_migrated_then_refused(roots, tmp_path):
+    alias = tmp_path / "alias"
+    alias.symlink_to(roots["repo"], target_is_directory=True)
+    _mark_live(roots["home"], name="myproject-2", cwd=str(alias))
+    with pytest.raises(ValueError, match="still running"):
+        _migrate(roots)
