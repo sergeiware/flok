@@ -1,1 +1,1 @@
-- Resolve `ENABLE_CLAUDEAI_MCP_SERVERS` for Claude Code launches from `config/claude-connectors.toml`, disabling `claude.ai` MCP connectors by default for coding sessions while honoring allowlists and explicit environment overrides.
+- Resolve `ENABLE_CLAUDEAI_MCP_SERVERS` and per-group `--disallowedTools` flags for Claude Code launches from `~/projects/ai-harness/config/claude-connectors.toml`.

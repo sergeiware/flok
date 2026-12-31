@@ -70,3 +70,46 @@ def resolve_connector_env_value(
     if isinstance(allow, dict) and _matches_allowlist(session_name, repo_name, allow):
         return "true"
     return "true" if bool(policy.get("default_enabled", False)) else "false"
+
+
+def resolve_disallowed_tools(
+    session_name: str = "",
+    target_path: Path | None = None,
+    *,
+    config_path: Path = DEFAULT_CONFIG_PATH,
+) -> list[str]:
+    policy = _load_policy(config_path)
+    groups = policy.get("groups")
+    if not isinstance(groups, dict):
+        return []
+    repo_name = repo_name_from_path(target_path)
+    patterns: list[str] = []
+    seen: set[str] = set()
+    for group in groups.values():
+        if not isinstance(group, dict):
+            continue
+        if not _matches_allowlist(session_name, repo_name, group):
+            continue
+        raw = group.get("disallowed_tools")
+        if not isinstance(raw, list):
+            continue
+        for item in raw:
+            if isinstance(item, str) and item and item not in seen:
+                seen.add(item)
+                patterns.append(item)
+    return patterns
+
+
+def claude_disallowed_tools_flags(
+    session_name: str = "",
+    target_path: Path | None = None,
+    *,
+    existing_args: list[str] | tuple[str, ...] = (),
+    config_path: Path = DEFAULT_CONFIG_PATH,
+) -> list[str]:
+    if any(arg == "--disallowedTools" or arg.startswith("--disallowedTools=") for arg in existing_args):
+        return []
+    patterns = resolve_disallowed_tools(session_name, target_path, config_path=config_path)
+    if not patterns:
+        return []
+    return ["--disallowedTools", ",".join(patterns)]

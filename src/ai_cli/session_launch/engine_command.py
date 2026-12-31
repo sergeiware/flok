@@ -69,6 +69,9 @@ def _bare_engine_command(
                 existing_args=extra_args,
             )
         command += _session_model.claude_append_system_prompt_flags(extra_args)
+        from .. import claude_connectors as _claude_connectors
+
+        command += _claude_connectors.claude_disallowed_tools_flags(ai_name, target_root, existing_args=extra_args)
 
         def pick() -> "Path | None":
             # Resume this session's own prior conversation by its exact transcript UUID.

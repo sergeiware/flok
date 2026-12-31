@@ -623,10 +623,13 @@ def get_engine_script(
             for arg in claude_options
         )
         claude_rc_flags = ["--remote-control", ai_name] if (_rc_required and not _has_rc_flag) else []
+        from . import claude_connectors as _claude_connectors
+
         claude_extra_flags = [
             *claude_policy_flags,
             *claude_rc_flags,
             *_session_model.claude_append_system_prompt_flags(claude_options),
+            *_claude_connectors.claude_disallowed_tools_flags(ai_name, None, existing_args=claude_options),
             *claude_options,
         ]
     else:

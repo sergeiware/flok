@@ -11,7 +11,10 @@ def _write_policy(path: Path) -> Path:
     path.write_text(
         "schema_version = 1\ndefault_enabled = false\n[allow]\n"
         'session_globs = ["*-fm-*", "ops-*"]\n'
-        'repo_names = ["personal-repo"]\n',
+        'repo_names = ["personal-repo"]\n'
+        "[groups.coordinator]\n"
+        'session_globs = ["*-fm-*"]\n'
+        'disallowed_tools = ["mcp__claude_ai_Slack__*", "mcp__claude_ai_Slides__*"]\n',
         encoding="utf-8",
         newline="\n",
     )
@@ -48,4 +51,21 @@ def test_explicit_env_override_wins(tmp_path: Path) -> None:
             config_path=cfg,
         )
         == "true"
+    )
+
+
+def test_disallowed_tools_flags_for_group_and_explicit_override(tmp_path: Path) -> None:
+    cfg = _write_policy(tmp_path / "claude-connectors.toml")
+    assert cc.claude_disallowed_tools_flags("worker-1", config_path=cfg) == []
+    assert cc.claude_disallowed_tools_flags("proj-fm-lead", config_path=cfg) == [
+        "--disallowedTools",
+        "mcp__claude_ai_Slack__*,mcp__claude_ai_Slides__*",
+    ]
+    assert (
+        cc.claude_disallowed_tools_flags(
+            "proj-fm-lead",
+            existing_args=["--disallowedTools", "Bash"],
+            config_path=cfg,
+        )
+        == []
     )
