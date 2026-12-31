@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from process_ownership import reap, spawn_owned
 
 from ai_cli import agy_project, session_naming
 
@@ -80,13 +81,15 @@ def test_given_two_launches_at_once_when_the_project_is_missing_then_only_one_is
         "print(agy_project.ensure_project(Path(sys.argv[1]), Path(sys.argv[2])))\n"
     )
     launches = [
-        subprocess.Popen(
-            [sys.executable, "-c", script, str(repo), str(home), str(go)], stdout=subprocess.PIPE, text=True
-        )
+        spawn_owned([sys.executable, "-c", script, str(repo), str(home), str(go)], stdout=subprocess.PIPE, text=True)
         for _ in range(4)
     ]
-    go.touch()
-    answers = {launch.communicate(timeout=120)[0].strip() for launch in launches}
+    try:
+        go.touch()
+        answers = {launch.communicate(timeout=120)[0].strip() for launch in launches}
+    finally:
+        for launch in launches:
+            reap(launch)
 
     assert len(answers) == 1
     assert [project["name"] for project in _projects(home).values()] == ["myrepo"]
