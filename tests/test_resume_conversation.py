@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from conftest import run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from test_session_reuse_gate import _ai, stopped_session  # noqa: F401
 
@@ -159,3 +160,9 @@ def test_given_a_missing_conversation_and_a_failing_restore_when_the_command_res
     assert f"conversation {THREAD} of {title} is not on this machine" in output
     assert "Transcript restore" in output
     assert (sorted(slots.glob("*")) if slots.is_dir() else []) == before
+
+
+def test_given_a_session_stopped_before_its_first_prompt_when_restarted_then_it_starts_fresh(tmp_path):
+    code, out, err = run_cli(["ai", "internal", "resolve-continue-target", str(tmp_path), "alpha", "--restart"])
+
+    assert (code, out) == (0, ""), err
