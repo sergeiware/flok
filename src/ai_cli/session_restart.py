@@ -2226,9 +2226,38 @@ def _without_remote_control_launch(text: str) -> str:
     return _RE_REMOTE_CONTROL_FLAG.sub("", text)
 
 
+_SHELL_INVOKE = re.compile(r'^(.*\s)(\S+)( "\$_supervisor_script" --ai-cli-(?:child-body|heartbeat-ticker)\b.*)$')
+
+
+def _equivalent_shell_invocations(source: str, expected: str) -> str:
+    """Rebuild only trusted shell invocation paths when they identify the same file."""
+    actual_lines = source.splitlines(keepends=True)
+    expected_lines = expected.splitlines(keepends=True)
+    if len(actual_lines) != len(expected_lines):
+        return expected
+    for index, (actual, trusted) in enumerate(zip(actual_lines, expected_lines, strict=True)):
+        a = _SHELL_INVOKE.fullmatch(actual.rstrip("\n"))
+        b = _SHELL_INVOKE.fullmatch(trusted.rstrip("\n"))
+        if not a or not b or (a[1], a[3]) != (b[1], b[3]) or a[2] == b[2]:
+            continue
+        try:
+            left, right = shlex.split(a[2]), shlex.split(b[2])
+            if (
+                len(left) == len(right) == 1
+                and Path(left[0]).is_absolute()
+                and Path(right[0]).is_absolute()
+                and Path(left[0]).samefile(right[0])
+            ):
+                expected_lines[index] = a[1] + a[2] + b[3] + ("\n" if trusted.endswith("\n") else "")
+        except (OSError, ValueError):
+            pass
+    return "".join(expected_lines)
+
+
 def _compatible(source: str, expected: str) -> bool:
     # Full program comparison, excluding package stamps. New restart insertions
     # are bracketed so the one supported pre-feature program can be certified too.
+    expected = _equivalent_shell_invocations(source, expected)
     normalized_source = _normalize_program(source)
     if normalized_source == _normalize_program(expected):
         return True
