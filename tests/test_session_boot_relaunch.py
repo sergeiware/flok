@@ -185,6 +185,24 @@ def test_given_reboot_when_cli_runs_twice_then_ac_2_7_reservation_precedes_only_
     assert "already attempted in this boot" in result.output
 
 
+def test_given_a_replay_that_failed_when_the_host_reboots_again_then_it_is_retried(boot_cli, monkeypatch):
+    calls = []
+
+    def launch(record, **_kwargs):
+        calls.append(record)
+        if len(calls) == 1:
+            raise RuntimeError("example launch failure")
+
+    monkeypatch.setattr(session_commands, "_launch_recipe", launch, raising=False)
+    assert boot_cli.invoke().exit_code == 1
+    monkeypatch.setattr(registry, "current_boot_id", lambda: "later-boot")
+
+    result = boot_cli.invoke()
+
+    assert result.exit_code == 0, result.output
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize("failed", [False, True])
 def test_given_attempt_then_reattach_when_retried_then_ac_2_11_reservation_and_policy_survive(
     boot_cli, monkeypatch, failed
@@ -1010,15 +1028,13 @@ def test_given_wind_down_before_this_boot_when_boot_relaunch_runs_then_it_is_rel
     assert len(rebooted.launches) == 1
 
 
-def test_given_reservation_from_an_earlier_boot_that_never_started_when_boot_relaunch_runs_then_it_is_not_relaunched(
+def test_given_reservation_from_an_earlier_boot_that_never_started_when_boot_relaunch_runs_then_it_is_relaunched(
     rebooted,
 ):
     _update(run_state="relaunched", relaunched_boot_id="previous-boot")
     result = rebooted.invoke()
     assert result.exit_code == 0, result.output
-    assert not rebooted.launches
-    assert "never started" in result.output
-    assert state.run_state(_row()) == "exited"
+    assert len(rebooted.launches) == 1
 
 
 def test_given_row_replayed_and_running_in_one_boot_when_the_host_reboots_again_then_it_is_relaunched(rebooted):
@@ -1103,3 +1119,22 @@ def test_given_a_relaunch_that_crashes_when_it_runs_then_the_traceback_is_in_its
     text = log.read_text(encoding="utf-8")
     assert "[launch] crash: Traceback (most recent call last):" in text
     assert "[launch] crash: ValueError: example relaunch crash" in text
+
+
+def test_given_recorded_name_holding_a_repo_alias_word_when_replayed_then_session_is_created(
+    detached_launch, boot_record, monkeypatch
+):
+    monkeypatch.setattr("ai_cli.config.registered_project_names", lambda: {"zz": "other-repo"})
+    monkeypatch.setattr(launch_identity, "_check_launch_title", lambda *a, **kw: None)
+    for check in ("validate_launch_input", "validate_script_metadata"):
+        monkeypatch.setattr(main._session_naming, check, lambda *a, **kw: None)
+    name = "c-myproject-host-zz-alpha"
+    boot_record["name"] = name
+    recipe = boot_record["boot_recipe"]
+    recipe["session_name"] = name
+    recipe["argv"][2] = name
+
+    session_commands._launch_recipe(boot_record)
+
+    created = [argv for argv, _ in detached_launch[0] if argv[:2] == ["tmux", "new-session"]]
+    assert [argv[argv.index("-s") + 1] for argv in created] == [name]

@@ -164,15 +164,16 @@ def _epoch(stamp: object) -> float | None:
 def not_running_at_reboot(record: dict, *, boot_id: str | None, booted: float | None) -> str | None:
     """Why a record this boot would replay was not running when the host went down, else None.
 
-    Replay brings back what the reboot stopped. A reservation an earlier boot made that
-    never started, an exit recorded before this boot began (except a maintenance wind-down,
-    which stops a session for the reboot), and a run an earlier boot's relaunch already
-    judged and nothing started since were all down before the reboot. ``booted`` is this
-    boot's start in epoch seconds; an exit that cannot be placed against it is refused.
+    Replay brings back what the reboot stopped. A reservation that never started is still
+    owed: its launch failed or another reboot cut it off, so this boot tries it again. An
+    exit recorded before this boot began (except a maintenance wind-down, which stops a
+    session for the reboot) and a run an earlier boot's relaunch already judged and nothing
+    started since were down before the reboot. ``booted`` is this boot's start in epoch
+    seconds; an exit that cannot be placed against it is refused.
     """
     current = run_state(record)
     if current == "relaunched":
-        return f"reserved by an earlier boot's relaunch but never started, {NOT_RUNNING_AT_REBOOT}"
+        return None
     decided = (record.get("boot_decision") or {}).get("boot_id")
     if boot_id and record.get("boot_id") != boot_id and decided and decided not in (boot_id, record.get("boot_id")):
         return f"kept down by an earlier boot's relaunch and not started since, {NOT_RUNNING_AT_REBOOT}"
