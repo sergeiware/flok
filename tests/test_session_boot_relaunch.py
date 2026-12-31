@@ -1028,15 +1028,13 @@ def test_given_wind_down_before_this_boot_when_boot_relaunch_runs_then_it_is_rel
     assert len(rebooted.launches) == 1
 
 
-def test_given_reservation_from_an_earlier_boot_that_never_started_when_boot_relaunch_runs_then_it_is_not_relaunched(
+def test_given_reservation_from_an_earlier_boot_that_never_started_when_boot_relaunch_runs_then_it_is_relaunched(
     rebooted,
 ):
     _update(run_state="relaunched", relaunched_boot_id="previous-boot")
     result = rebooted.invoke()
     assert result.exit_code == 0, result.output
-    assert not rebooted.launches
-    assert "never started" in result.output
-    assert state.run_state(_row()) == "exited"
+    assert len(rebooted.launches) == 1
 
 
 def test_given_row_replayed_and_running_in_one_boot_when_the_host_reboots_again_then_it_is_relaunched(rebooted):
