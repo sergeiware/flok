@@ -511,6 +511,7 @@ def get_engine_script(
     probe: bool = False,
     probe_repo: Path | None = None,
     restart_model: str = "",
+    disallowed_tools: list[str] | None = None,
 ) -> str:
     from . import agy_session as _agy_session
     from .codex_session import codex_passthrough_args
@@ -630,7 +631,10 @@ def get_engine_script(
             *claude_rc_flags,
             *_session_model.claude_append_system_prompt_flags(claude_options),
             *_claude_connectors.claude_disallowed_tools_flags(
-                ai_name, Path(worktree_dir) if worktree_dir else Path.cwd(), existing_args=claude_options
+                ai_name,
+                Path(worktree_dir) if worktree_dir else Path.cwd(),
+                existing_args=claude_options,
+                patterns=disallowed_tools,
             ),
             *claude_options,
         ]

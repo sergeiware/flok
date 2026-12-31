@@ -112,10 +112,12 @@ def claude_disallowed_tools_flags(
     *,
     existing_args: list[str] | tuple[str, ...] = (),
     config_path: Path = DEFAULT_CONFIG_PATH,
+    patterns: list[str] | None = None,
 ) -> list[str]:
     if any(arg == "--disallowedTools" or arg.startswith("--disallowedTools=") for arg in existing_args):
         return []
-    patterns = resolve_disallowed_tools(session_name, target_path, config_path=config_path)
+    if patterns is None:
+        patterns = resolve_disallowed_tools(session_name, target_path, config_path=config_path)
     if not patterns:
         return []
     return ["--disallowedTools", ",".join(patterns)]

@@ -39,7 +39,7 @@ from typing import TypeGuard
 import portalocker
 import psutil
 
-from . import config, health_pacing, retry, session_health, session_run_state, tmux_binary
+from . import config, health_pacing, restart_programs, retry, session_health, session_run_state, tmux_binary
 from ._claude_registration import (
     CLAUDE_DIGEST_SCHEME,
     RegistrationIdentities,
@@ -2085,6 +2085,11 @@ _RE_SHELL_RETURN_AGENT_WAIT = re.compile(r"(?ms)^    # BEGIN SHELL RETURN agent-
 _RE_SHELL_RETURN_ANY = re.compile(r"(?ms)^    # BEGIN SHELL RETURN[^\n]*\n.*?^    # END SHELL RETURN\n")
 
 
+_RE_GUARDED_EXIT_RECORD = re.compile(
+    r"""(?m)^( *)\( trap '' INT; (.*record_shell_agent_exit\(\*sys\.argv\[1:\]\)' .*"\$agent_elapsed") \) \|\|$"""
+)
+
+
 def _normalize_program(text: str) -> str:
     text = _RE_META_LINE.sub(_strip_retired_metadata, text)
     # Teardown moved into EXIT cleanup so abnormal returns fence tmux too.
@@ -2324,6 +2329,8 @@ def _compatible(source: str, expected: str) -> bool:
     from .session_script import POSIX_AGENT_RUN, WINDOWS_AGENT_RUN, WINDOWS_CHILD_INT, rendered_terminal_reset
 
     candidate = expected
+    if not _RE_GUARDED_EXIT_RECORD.search(normalized_source):
+        candidate = _RE_GUARDED_EXIT_RECORD.sub(r"\1\2 ||", candidate)
     # Rebuild the trusted program before startup diagnostics moved the elapsed-time checks.
     if (
         "# BEGIN LAUNCH DIAGNOSTICS" in candidate and "# BEGIN LAUNCH DIAGNOSTICS" not in normalized_source
@@ -2393,6 +2400,21 @@ def _compatible(source: str, expected: str) -> bool:
             "if (( _child_status == 77 || _child_status == 79 )); then",
         )
     return candidate != expected and normalized_source == _normalize_program(candidate)
+
+
+def _certified(text: str, script: Path, metadata: dict, expected: str) -> bool:
+    """Whether a program is one flok generated, or rebuilds from the current template."""
+    from .session_launch.engine_command import _engine_script_from_meta
+
+    protocol = restart_programs.recorded_protocol(script, text)
+    if protocol is not None:
+        return protocol == restart_programs.RESTART_PROTOCOL
+    if _compatible(text, expected):
+        return True
+    if metadata.get("engine") != "c":
+        return False
+    tools = restart_programs.running_disallowed_tools(text)
+    return tools is not None and _compatible(text, _engine_script_from_meta(metadata, disallowed_tools=tools))
 
 
 def _tmux_pane_environment(session: str) -> dict[str, str]:
@@ -2514,7 +2536,7 @@ def managed_gate(record: dict, settings: dict, *, prepared: Managed | None = Non
             running_sources = [prepared.source]
         else:
             running_sources = [_script_source(supervisor, script), _script_source(child.pid, script)]
-        if not all(_compatible(text, expected) for text in (source, *running_sources)):
+        if not all(_certified(text, script, metadata, expected) for text in (source, *running_sources)):
             raise Refusal("supervisor-upgrade-required", "unknown running supervisor or child program")
         child_cwd = (Path(psutil.Process(supervisor).cwd()) / (metadata.get("worktree_dir") or "")).resolve()
         _restart_pin_gate(supervisor, child_cwd, session)
@@ -2585,7 +2607,7 @@ def codex_managed_gate(identity: CodexRestartIdentity, settings: dict) -> Manage
         expected = _engine_script_from_meta(metadata, expected_session=identity.session)
         source = script.read_text(encoding="utf-8")
         running = (_script_source(supervisor, script), _script_source(child.pid, script))
-        if not all(_compatible(text, expected) for text in (source, *running)):
+        if not all(_certified(text, script, metadata, expected) for text in (source, *running)):
             raise Refusal("supervisor-upgrade-required", "unknown running supervisor or child program")
         if not all(
             "ai internal codex-restart-pin" in text and "--expected-version" in text for text in (source, *running)

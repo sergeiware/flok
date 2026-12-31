@@ -731,7 +731,11 @@ that already pass `AI_CLI_RUN_GENERATION` bypass this compatibility path.
 The restart pins the exact conversation before signalling, atomically prepares a
 compatible replacement child, and sends SIGTERM only to the verified agent PID.
 If necessary, SIGKILL follows after the grace period and another identity and gate
-check. The pane and supervisor survive. Unsupported running programs refuse with
+check. The pane and supervisor survive. A running program passes when `ai` recorded
+it on generating it, under the current restart protocol version, in
+`sessions/<session>.programs.json` beside the session script. A program without a
+record must match the current template, apart from known earlier forms and the
+connector policy's tool list. Unsupported running programs refuse with
 `supervisor-upgrade-required`. On macOS, compatibility requires proof that the
 running shell loaded the inspected script; an already-refreshed script without
 readable running-program evidence can require a separately reviewed migration.
@@ -959,9 +963,12 @@ its empty-file stamps are placeholders to replace with installation measurements
 A matching direct child must be born at or after the agent to qualify as a server
 root. Certified entries and configured commands with arguments can match at any
 age. Configured commands without arguments match only through 60 seconds after
-the agent starts. A matched root's subtree can pass the descendant check. Unknown
-or unreadable roots and unfinished transcript tasks still refuse. An unclassified
-live descendant refusal includes only the program name.
+the agent starts. Servers of enabled plugins count as configured commands. A
+server that replaced its configured launcher also matches through those 60 seconds,
+when its absolute program path is one of the launcher's arguments and it is not a
+shell. A matched root's subtree can pass the descendant check. Unknown or unreadable
+roots and unfinished transcript tasks still refuse. An unclassified live descendant
+refusal includes only the program name and process id.
 
 The injection adapter submits `/exit` for `mechanism = "exit"` or unavailable
 signal access. It must preserve the session when background work is reported.

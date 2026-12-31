@@ -1,0 +1,1 @@
+- An idle session stays restartable after an update or a connector policy edit, and MCP servers started by a configured launcher or an enabled plugin no longer count as background work. A refusal names the process id it could not classify.\n

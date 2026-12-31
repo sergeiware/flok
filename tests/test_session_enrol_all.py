@@ -18,7 +18,7 @@ from click.testing import CliRunner
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
 from process_wait import scaled
 
-from ai_cli import config, internal_dispatch, main, session_enrol, session_naming, session_script
+from ai_cli import claude_connectors, config, internal_dispatch, main, session_enrol, session_naming, session_script
 from ai_cli import session_registry as registry
 from ai_cli import session_run_state as state
 from ai_cli.session_launch import engine_command as launch_engine_command
@@ -531,3 +531,18 @@ def test_given_codex_launch_wrapper_when_its_operation_is_changed_then_enrolment
     assert json.loads(result.output)[0]["status"] == "skipped"
     assert not registry.registry_path().exists()
     assert script.read_text(encoding="utf-8") == changed
+
+
+@pytest.mark.parametrize(("running", "current"), [([], ["mcp__a__*"]), (["mcp__a__*"], []), (["mcp__a"], ["mcp__b"])])
+def test_given_a_connector_policy_edit_when_an_older_program_is_bulk_enrolled_then_it_is_accepted(
+    live_sessions, monkeypatch, running, current
+):
+    tools = list(running)
+    monkeypatch.setattr(claude_connectors, "resolve_disallowed_tools", lambda *args, **kwargs: list(tools))
+    live_sessions.add(legacy=True)
+    tools[:] = current
+
+    result = invoke("-a", "-j")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)[0]["status"] == "registered"
