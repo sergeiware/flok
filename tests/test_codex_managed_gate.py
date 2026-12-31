@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from ai_cli import session_registry
 from ai_cli import session_restart as restart
 from ai_cli.session_launch import engine_command
 
@@ -71,4 +72,45 @@ def test_unproved_codex_ownership_is_refused(world, monkeypatch, failure):
     else:
         monkeypatch.setattr(restart, "_script_source", lambda *_: "unknown program")
     with pytest.raises(restart.Refusal):
+        restart.codex_managed_gate(identity, {"min_uptime_seconds": 0})
+
+
+def _recorded_pair(monkeypatch, **changes):
+    """An older script's own pane token, recorded beside the run generation at supervisor start."""
+    recorded = {"pid": 789, "generation": "gen", "tmux": {"session_id": "$3", "generation": "old-token"}} | changes
+    row = {"name": "cx-example", "kind": "local", "generation": "gen", "supervisor_identity": recorded}
+    monkeypatch.setattr(session_registry, "load_registry", lambda: {"sessions": [row]})
+
+
+def _older_pane(monkeypatch, root):
+    script = shlex.quote(str(root / "sessions" / "cx-example.sh"))
+
+    def run(argv):
+        return "$3\n" if argv[-1] == "#{session_id}" else f"cx-example\t%42\t789\told-token\t/bin/sh {script}"
+
+    monkeypatch.setattr(restart, "_run", run)
+
+
+def test_an_older_scripts_recorded_pane_token_proves_the_run_generation(world, monkeypatch):
+    identity, *_, root = world
+    _older_pane(monkeypatch, root)
+    _recorded_pair(monkeypatch)
+    assert restart.codex_managed_gate(identity, {"min_uptime_seconds": 0}).generation == "gen"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"pid": 790},
+        {"generation": "earlier-run"},
+        {"tmux": {"session_id": "$4", "generation": "old-token"}},
+        {"tmux": {"session_id": "$3", "generation": "other-token"}},
+        {"tmux": None},
+    ],
+)
+def test_a_pane_token_without_its_exact_recorded_pair_is_refused(world, monkeypatch, changes):
+    identity, *_, root = world
+    _older_pane(monkeypatch, root)
+    _recorded_pair(monkeypatch, **changes)
+    with pytest.raises(restart.Refusal, match="identity"):
         restart.codex_managed_gate(identity, {"min_uptime_seconds": 0})
