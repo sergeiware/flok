@@ -45,6 +45,8 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .atomic_file import replace_file
+
 #: Top-level record fields that hold the session's working directory and are
 #: rewritten from the source root to the destination root on migration.
 _CWD_KEYS = ("cwd", "originalCwd")
@@ -370,7 +372,7 @@ def migrate_session(
             dest_count = sum(1 for _ in fh)
         if dest_count != lines:
             raise ValueError(f"verification failed: wrote {dest_count} lines, expected {lines} — source left untouched")
-        staged.replace(dest_jsonl)
+        replace_file(staged, dest_jsonl)
     finally:
         staged.unlink(missing_ok=True)
 
