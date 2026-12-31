@@ -19,7 +19,9 @@ import shutil
 import sys
 import time
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import posix_shell
 import pytest
@@ -30,7 +32,7 @@ from process_ownership import bounded_supervisor, owned_sleeper, watch_session
 from test_restart_transcript_resolution import LATEST_ID, _record_exit
 from test_session_migrate import NEW, OLD
 
-from ai_cli import session_run_state, session_script
+from ai_cli import session_registry, session_restart, session_run_state, session_script
 from ai_cli.session_launch import claude_resume as launch_claude_resume
 from ai_cli.session_launch import engine_command as launch_engine_command
 
@@ -107,6 +109,10 @@ elif args[:1] == ['list-clients']:
     print('client-1')
 elif args[:1] == ['display-message'] and '#{{session_name}}' in args:
     print({SESSION!r})
+elif args[:1] == ['display-message'] and '#{{session_id}}' in args:
+    print('$42')
+elif args[:1] == ['set-option'] and '@ai_cli_session_generation' in args:
+    (root / 'ownership-generation').write_text(args[-1], encoding='utf-8')
 elif args[:1] == ['set-environment'] and 'AI_SESSION_STARTED' in args:
     started.touch()
 elif args[:1] == ['show-environment'] and started.exists():
@@ -242,6 +248,39 @@ def _replacement(wrapper) -> tuple[list[dict], str]:
     root, process, log = wrapper
     launches = _wait_for(lambda: (found := _records(root / "launches")) and len(found) >= 2 and found, process, log)
     return launches, log.read_text(encoding="utf-8") + (root / "launch.log").read_text(encoding="utf-8")
+
+
+def test_given_generated_supervisor_when_generation_is_current_then_codex_gate_accepts_and_stale_refuses(
+    wrapper, monkeypatch
+):
+    root, process, log = wrapper
+    token = _wait_for(
+        lambda: (root / "ownership-generation").read_text() if (root / "ownership-generation").exists() else None,
+        process,
+        log,
+    )
+    row = next(row for row in session_registry.load_registry()["sessions"] if row.get("name") == SESSION)
+    identity = session_restart.CodexRestartIdentity(SESSION, "%1", "thread", row["generation"], 123, 9.0)
+    script = session_restart.config.get_xdg_state_home() / "sessions" / f"{SESSION}.sh"
+    child = SimpleNamespace(pid=456, ppid=lambda: 789, cmdline=lambda: ["sh", "--ai-cli-child-body"])
+    supervisor = SimpleNamespace(pid=789)
+    agent = SimpleNamespace(
+        create_time=lambda: 9.0, status=lambda: "running", parents=lambda: [child, supervisor], cwd=lambda: str(root)
+    )
+    monkeypatch.setattr(session_restart.psutil, "Process", lambda _: agent)
+    monkeypatch.setattr(session_restart, "_run", lambda _: f"{SESSION}\t%1\t789\t{token}\t/bin/sh {script}")
+    monkeypatch.setattr(session_restart, "_object", lambda _: {"engine": "cx", "session": SESSION})
+    monkeypatch.setattr(session_restart, "_compatible", lambda *_: True)
+    monkeypatch.setattr(
+        session_restart, "_script_source", lambda *_: "ai internal codex-restart-pin --expected-version"
+    )
+    monkeypatch.setattr(session_restart, "_restart_pin_gate", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(session_restart, "_identity", lambda pid: f"birth-{pid}")
+    monkeypatch.setattr(launch_engine_command, "_engine_script_from_meta", lambda *_args, **_kwargs: "expected")
+    monkeypatch.setattr(Path, "read_text", lambda *_args, **_kwargs: "ai internal codex-restart-pin --expected-version")
+    assert session_restart.codex_managed_gate(identity, {"min_uptime_seconds": 0}).generation == row["generation"]
+    with pytest.raises(session_restart.Refusal, match="identity"):
+        session_restart.codex_managed_gate(replace(identity, generation="stale"), {"min_uptime_seconds": 0})
 
 
 def test_given_a_pending_migration_when_the_supervisor_restarts_new_then_the_finish_runs_between_agents(

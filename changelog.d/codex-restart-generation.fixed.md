@@ -1,0 +1,1 @@
+- Newly launched sessions use the same supervisor generation in their registry and tmux ownership fence, allowing verified Codex restarts to pass the generation check.

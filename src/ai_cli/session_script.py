@@ -1071,7 +1071,12 @@ def get_engine_script(
         unset {FULL_EXIT_START_ENV}
       fi
     # END RUN STATE
-      generation_token=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))' 2>/dev/null || true)
+      if $_ai_probe; then
+        generation_token=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))' 2>/dev/null || true)
+      else
+        # The registry and tmux fence must identify the same supervisor run.
+        generation_token="$AI_CLI_RUN_GENERATION"
+      fi
     # BEGIN RUN STATE generation-token-option
       # The token is passed to `ai` as a positional argument, and a urlsafe token starts with
       # "-" one time in 64, which the command reads as an option: the bind before the child
