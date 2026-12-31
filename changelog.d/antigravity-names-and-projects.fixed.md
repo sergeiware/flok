@@ -1,0 +1,1 @@
+- Antigravity sessions carry the session name as the conversation title, reopen the conversation last used after a switch inside the client, and file new conversations under a project named after the repository.
