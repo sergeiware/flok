@@ -150,6 +150,7 @@ def _register_resumed_session() -> None:
 
 
 def serve(record: Path) -> None:
+    from . import agy_follow
     from .agy_session import _read
 
     doc = _read(record)
@@ -190,8 +191,19 @@ def serve(record: Path) -> None:
             if pending_register:
                 listener.settimeout(_REGISTER_POLL_INTERVAL_SECONDS)
             output.raw(Untagged.INTERNAL_REPLY, "ready bound" if prebound else "ready")
+            follower = agy_follow.Follower(
+                record, token, owner["pid"], os.environ.get("AI_SESSION_NAME", ""), metadata["pane_id"]
+            )
             try:
                 while live(owner) and os.getppid() == owner["pid"]:
+                    if follower.step() and binding is not None:
+                        previous, binding = binding, _binding_from(_read(record))
+                        if (
+                            not _is_confined_launch()
+                            and binding is not None
+                            and binding["conversation_id"] != previous["conversation_id"]
+                        ):
+                            agy_follow.register_in_background()
                     if pending_register:
                         if time.monotonic() >= register_deadline:
                             pending_register = False
