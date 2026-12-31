@@ -42,6 +42,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    "backports.zstd>=1.0; python_version < '3.14'",
     "click>=8.1",
     "nats-py>=2.9.0",
     "circus>=0.18.0",
