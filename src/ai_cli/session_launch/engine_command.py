@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import agy_session as _agy_session
+from .. import claude_connectors as _claude_connectors
 from .. import codex_session as _codex_session
 from .. import config as _config
 from .. import direnv_setup as _direnv_setup
@@ -338,6 +339,7 @@ def build_tmux_env_flags(env: "Mapping[str, str]", *, launch_reason: str = "") -
     session relaunched after a reboot still carries that session's reason, and a new
     session must not inherit it. It is always emitted, empty when there is none, so a
     value left in a tmux server's global environment reaches no session either.
+    ``AI_CLI_CLAUDE_CONNECTORS`` is always emitted for that last reason too.
     """
     flags: list[str] = []
     for var in _TMUX_FORWARDED_VARS:
@@ -359,6 +361,8 @@ def build_tmux_env_flags(env: "Mapping[str, str]", *, launch_reason: str = "") -
         if value:
             flags += ["-e", f"{var}={value}"]
     flags += ["-e", f"{_LAUNCH_REASON_VAR}={launch_reason}"]
+    override = _claude_connectors.OVERRIDE_VAR
+    flags += ["-e", f"{override}={env.get(override, '')}"]
     return flags
 
 
