@@ -1,0 +1,1 @@
+- Resolve `ENABLE_CLAUDEAI_MCP_SERVERS` and per-group `--disallowedTools` flags for Claude Code launches from `~/projects/ai-harness/config/claude-connectors.toml`.

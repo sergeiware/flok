@@ -623,10 +623,13 @@ def get_engine_script(
             for arg in claude_options
         )
         claude_rc_flags = ["--remote-control", ai_name] if (_rc_required and not _has_rc_flag) else []
+        from . import claude_connectors as _claude_connectors
+
         claude_extra_flags = [
             *claude_policy_flags,
             *claude_rc_flags,
             *_session_model.claude_append_system_prompt_flags(claude_options),
+            *_claude_connectors.claude_disallowed_tools_flags(ai_name, None, existing_args=claude_options),
             *claude_options,
         ]
     else:
@@ -2195,6 +2198,10 @@ def get_engine_script(
     export AI_SESSION_NAME="$ai_name"
     export AGENT_WAKE_SESSION="$ai_name"
     if [[ "$engine" == "cx" ]]; then export CLAUDE_CODE_TASK_LIST_ID="$ai_name"; fi
+    if [[ "$engine" == "c" && -z "${{ENABLE_CLAUDEAI_MCP_SERVERS:-}}" ]]; then
+      _cc_conn=$(python3 -c 'from pathlib import Path; import sys; from ai_cli.claude_connectors import resolve_connector_env_value; print(resolve_connector_env_value(sys.argv[1], Path(sys.argv[2])))' "$ai_name" "$PWD" 2>/dev/null || echo false)
+      export ENABLE_CLAUDEAI_MCP_SERVERS="$_cc_conn"
+    fi
     # END RUN STATE
 
     # Only the persistent supervisor owns final cleanup.  A child may be replaced
