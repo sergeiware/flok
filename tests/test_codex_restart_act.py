@@ -64,6 +64,7 @@ def world(tmp_path, monkeypatch):
         codex_session, "_client", lambda: SimpleNamespace(probe_thread=lambda *_: SimpleNamespace(state=PRESENT))
     )
     monkeypatch.setattr(restart, "codex_host_evidence", lambda *_: publisher)
+    monkeypatch.setattr(restart, "codex_shared_proof_capable", lambda _: True)
     monkeypatch.setattr(restart, "_identity", lambda _: birth)
     monkeypatch.setattr(restart.psutil, "Process", lambda _: SimpleNamespace(cwd=lambda: str(tmp_path)))
     monkeypatch.setattr(restart.os, "kill", lambda pid, sig: sent.append((pid, sig)))
@@ -145,6 +146,19 @@ def test_live_slot_holder_is_detected_and_unknown_birth_refuses(tmp_path, monkey
     )
     with pytest.raises(restart.Refusal, match="holder-unverified"):
         restart.codex_slot_holders("thread")
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_migration_refuses_idle_only_adapter_before_writing_or_signalling(world, monkeypatch, check):
+    identity, settings, sent = world
+    monkeypatch.setattr(restart, "codex_headless_preflight", lambda _: None)
+    monkeypatch.setattr(restart, "codex_shared_proof_capable", lambda _: False)
+    result = restart.restart_codex(
+        identity.session, settings, {"codex_idle": ["adapter"]}, check=check, to_headless=True
+    )
+    assert result["reason"] == "shared-proof-unavailable"
+    assert not sent
+    assert not restart.state_paths(identity.session)[2].exists()
 
 
 def test_migration_refuses_before_signal_when_headless_is_unavailable(world, monkeypatch):

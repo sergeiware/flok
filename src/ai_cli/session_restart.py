@@ -346,6 +346,33 @@ def codex_host_evidence(command: list[str], identity: CodexRestartIdentity) -> C
         return None
 
 
+def codex_shared_proof_capable(command: list[str]) -> bool:
+    """Require a fresh host-bound reply advertising the shared restart proof."""
+    if not command:
+        return False
+    host, nonce = socket.gethostname(), str(uuid.uuid4())
+    try:
+        result = subprocess.run(
+            [*command, "--capabilities", "--host", host, "--nonce", nonce],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=3,
+        )
+        if result.returncode or len(result.stdout) > 65536:
+            return False
+        data = json.loads(result.stdout)
+        return (
+            isinstance(data, dict)
+            and data.get("host") == host
+            and data.get("nonce") == nonce
+            and data.get("shared_restart_proof") == 1
+            and type(data.get("shared_restart_proof")) is int
+        )
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return False
+
+
 def codex_shared_replacement_proved(command: list[str], identity: CodexRestartIdentity) -> bool:
     """Require fresh host-bound proof of the shared thread and its mail recipient.
 
@@ -2770,6 +2797,8 @@ def restart_codex(
         headless_requested = to_headless or bool(managed.metadata.get("codex_headless")) or persisted_headless
         if headless_requested:
             codex_headless_preflight(managed)
+            if not codex_shared_proof_capable(command):
+                raise Refusal("shared-proof-unavailable", "the adapter cannot prove shared restart readiness")
         expected_version = codex_installed_version(managed)
         old_publisher = codex_host_evidence(command, identity)
         if old_publisher is None:

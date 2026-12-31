@@ -227,3 +227,24 @@ def test_shared_replacement_refuses_unproved_identity(monkeypatch, identity, cha
     else:
         payload["recipient"]["started_at"] += 1
     assert not shared_probe(monkeypatch, identity, payload)
+
+
+@pytest.mark.parametrize("change", ["none", "missing", "host", "nonce", "boolean"])
+def test_shared_proof_capability_is_host_and_nonce_bound(monkeypatch, change):
+    def probe(argv, **_kwargs):
+        assert "--capabilities" in argv
+        data = {
+            "host": argv[argv.index("--host") + 1],
+            "nonce": argv[argv.index("--nonce") + 1],
+            "shared_restart_proof": 1,
+        }
+        if change == "missing":
+            data.pop("shared_restart_proof")
+        elif change in {"host", "nonce"}:
+            data[change] = "different"
+        elif change == "boolean":
+            data["shared_restart_proof"] = True
+        return SimpleNamespace(returncode=0, stdout=json.dumps(data))
+
+    monkeypatch.setattr(restart.subprocess, "run", probe)
+    assert restart.codex_shared_proof_capable(["probe"]) is (change == "none")
