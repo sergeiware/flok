@@ -228,7 +228,10 @@ def pane_session(request, tmp_path, monkeypatch):
                 )
                 date.chmod(0o755)
             state.register(
-                self.name, recipe={"argv": ["ai", engine, "1"], "cwd": str(worktree)}, host="host-a", probe=probe
+                self.name,
+                recipe={"argv": ["ai", engine, "1"], "cwd": str(worktree), "engine": engine, "options": {}},
+                host="host-a",
+                probe=probe,
             )
             generation = state.begin(self.name)
             if not probe:

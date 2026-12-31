@@ -562,6 +562,7 @@ def test_incomplete_shared_thread_census_is_refused(pages):
         asyncio.run(codex_daemon.loaded_threads(Client()))
 
 
+@posix_only
 def test_failed_open_does_not_remove_another_drivers_thread_file(monkeypatch, tmp_path):
     existing = tmp_path / "thread.env"
     existing.write_text("existing owner", encoding="utf-8")
