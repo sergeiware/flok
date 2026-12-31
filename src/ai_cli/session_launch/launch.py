@@ -1227,9 +1227,10 @@ def _resolve_launch_naming(
             if (legacy_repo / ".worktrees" / requested_title).is_dir():
                 legacy_titles.append(requested_title)
         _host_alias = _session_naming.resolve_host_alias() if replay_recipe is not None else launch_naming.host_alias
-        _session_identity._refuse_alias_names(
-            engine, naming, name, probe, reporter, project_prefix, _host_alias, firstmate=firstmate
-        )
+        if replay_recipe is None:
+            _session_identity._refuse_alias_names(
+                engine, naming, name, probe, reporter, project_prefix, _host_alias, firstmate=firstmate
+            )
         # Probe dispatch prepends its own marker to the user's slot or label.
         _session_naming.validate_launch_input(
             name.partition("-")[2] if probe else name,
