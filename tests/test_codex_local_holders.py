@@ -36,7 +36,8 @@ def test_only_writable_descriptors_count(tmp_path, monkeypatch, mode, expected):
 
 
 @pytest.mark.parametrize(
-    ("name", "refuses"), [("(sd-pam)", False), ("ssh-agent", False), ("systemd", False), ("codex", True)]
+    ("name", "refuses"),
+    [("(sd-pam)", False), ("ssh-agent", False), ("systemd", False), ("chrome", False), ("codex", True)],
 )
 @pytest.mark.parametrize("closed", ["fd", "5"])
 def test_only_a_system_helper_may_keep_its_descriptors_closed(tmp_path, monkeypatch, name, refuses, closed):

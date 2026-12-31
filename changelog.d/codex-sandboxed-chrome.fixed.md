@@ -1,0 +1,1 @@
+- Restarting a Codex session no longer refuses with "local rollout ownership cannot be proved" while a sandboxed Chrome window is open: Chrome hides its open files from its own user and never writes a Codex conversation.
