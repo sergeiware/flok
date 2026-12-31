@@ -346,8 +346,90 @@ def codex_host_evidence(command: list[str], identity: CodexRestartIdentity) -> C
         return None
 
 
+def codex_shared_replacement_proved(command: list[str], identity: CodexRestartIdentity) -> bool:
+    """Require fresh host-bound proof of the shared thread and its mail recipient.
+
+    The adapter must observe the shared daemon and recipient registry; this is
+    deliberately separate from the publisher's idle proof.
+    """
+    if not command:
+        return False
+    fields = asdict(identity)
+    host, nonce = socket.gethostname(), str(uuid.uuid4())
+    argv = [*command, "--host", host, "--nonce", nonce]
+    for name, value in fields.items():
+        argv.extend([f"--{name.replace('_', '-')}", str(value)])
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=3)
+        if result.returncode or len(result.stdout) > 65536:
+            return False
+        data = json.loads(result.stdout)
+        if not isinstance(data, dict):
+            return False
+        observed = data.get("observed_at")
+        shared, recipient = data.get("shared_daemon"), data.get("recipient")
+        return (
+            data.get("identity") == fields
+            and data.get("host") == host
+            and data.get("nonce") == nonce
+            and _number(observed)
+            and -0.5 <= time.time() - observed <= 5
+            and isinstance(shared, dict)
+            and shared.get("thread") == identity.thread
+            and shared.get("loaded") is True
+            and shared.get("remote_control_connected") is True
+            and isinstance(recipient, dict)
+            and recipient.get("session") == identity.session
+            and recipient.get("thread") == identity.thread
+            and type(recipient.get("pid")) is int
+            and recipient["pid"] == identity.pid
+            and _number(recipient.get("started_at"))
+            and recipient["started_at"] == identity.started_at
+            and recipient.get("addressable") is True
+        )
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return False
+
+
 def codex_host_idle(command: list[str], identity: CodexRestartIdentity) -> bool:
     return codex_host_evidence(command, identity) is not None
+
+
+def _headless_thread_for_record(session: str, row: dict) -> str | None:
+    """Recognize a headless driver only through its confirmed launcher slot and process."""
+    from . import codex_session
+
+    try:
+        agent = row["agent_identity"]
+        pid, started = agent["pid"], agent["started_at"]
+        if type(pid) is not int or pid <= 1 or not _number(started):
+            return None
+        path = config.get_xdg_state_home() / "sessions" / f"{session}.codex.json"
+        doc = codex_session._read(path)
+        thread = doc["thread_id"]
+        writer, writer_pid, marker = codex_session._recorded_writer(doc["in_flight"])
+        process = psutil.Process(pid)
+        command = process.cmdline()
+        module = [index for index, value in enumerate(command) if value == "ai_cli.codex_headless"]
+        if (
+            doc["slot"] != session
+            or doc["phase"] != "confirmed"
+            or not codex_session._thread_id(thread)
+            or writer_pid != pid
+            or not _same(pid, {"backend": writer["backend"], "marker": marker})
+            or process.create_time() != started
+            or len(module) != 1
+            or module[0] == 0
+            or command[module[0] - 1] != "-m"
+            or module[0] + 1 >= len(command)
+            or command[module[0] + 1] != thread
+            or not process.is_running()
+            or process.status() == psutil.STATUS_ZOMBIE
+        ):
+            return None
+        return thread
+    except (OSError, ValueError, TypeError, KeyError, IndexError, psutil.Error):
+        return None
 
 
 def codex_restart_identity(session: str) -> CodexRestartIdentity:
@@ -364,6 +446,8 @@ def codex_restart_identity(session: str) -> CodexRestartIdentity:
             raise ValueError("registry target ambiguous")
         row = matching[0]
         threads = [item["thread_id"] for item in census if item["registry_record_id"] == row.get("id")]
+        if not threads and (headless := _headless_thread_for_record(session, row)):
+            threads = [headless]
         if len(threads) != 1 or not codex_session._thread_id(threads[0]):
             raise ValueError("thread target ambiguous")
         binding = _object(codex_session.codex_home() / codex_session.BINDINGS_DIR / f"{threads[0]}.json")
@@ -486,6 +570,71 @@ def codex_installed_version(managed: Managed) -> str:
         raise Refusal("unavailable", "installed Codex version cannot be proved") from exc
 
 
+def codex_headless_preflight(managed: Managed) -> None:
+    """Run the launcher's headless check in the replacement's project environment."""
+    try:
+        supervisor = psutil.Process(managed.supervisor_pid)
+        environment = supervisor.environ()
+        if "PATH" not in environment and sys.platform == "darwin":
+            environment = _tmux_pane_environment(managed.session)
+        if "PATH" not in environment:
+            raise ValueError("supervisor PATH unavailable")
+        cwd = (Path(supervisor.cwd()) / (managed.metadata.get("worktree_dir") or "")).resolve()
+        search = os.pathsep.join(str(cwd / entry) for entry in environment["PATH"].split(os.pathsep))
+        name = managed.metadata.get("ai_name")
+        args = managed.metadata.get("codex_args") or []
+        if (
+            not isinstance(name, str)
+            or not name
+            or not isinstance(args, list)
+            or any(not isinstance(x, str) for x in args)
+        ):
+            raise ValueError("launch metadata unavailable")
+        environment["AI_SESSION_NAME"] = name
+        command = ["ai", "internal", "codex-headless-check", *args]
+        direnv = shutil.which("direnv", path=search)
+        if direnv:
+            shell = shutil.which("bash", path=search)
+            if not shell:
+                raise ValueError("launch shell unavailable")
+            exports = subprocess.run(
+                [direnv, "export", "bash"],
+                cwd=cwd,
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            result = subprocess.run(
+                [shell, "-s", "--", *command],
+                input=(exports.stdout if exports.returncode == 0 else "") + '\nexec "$@"\n',
+                cwd=cwd,
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+        else:
+            executable = shutil.which("ai", path=search)
+            if not executable:
+                raise ValueError("launcher unavailable")
+            result = subprocess.run(
+                [executable, *command[1:]],
+                cwd=cwd,
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+        if result.returncode != 0:
+            raise ValueError("headless check refused")
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError, psutil.Error, SystemError) as exc:
+        raise Refusal("headless-unavailable", "shared-daemon headless preflight is not proved") from exc
+
+
 def verify_codex_replacement(
     old: CodexRestartIdentity,
     old_publisher: CodexPublisherEvidence,
@@ -493,6 +642,8 @@ def verify_codex_replacement(
     expected_version: str,
     command: list[str],
     timeout: float,
+    *,
+    require_shared: bool = False,
 ) -> dict:
     """Verify the new process and publisher; timeout never initiates another action."""
     deadline = time.monotonic() + timeout
@@ -507,6 +658,7 @@ def verify_codex_replacement(
                     and managed.supervisor_pid in [parent.pid for parent in parents]
                     and codex_restart_identity(old.session) == new
                     and codex_host_evidence(command, new) == publisher
+                    and (not require_shared or codex_shared_replacement_proved(command, new))
                     and codex_restart_identity(old.session) == new
                     and psutil.Process(new.pid).is_running()
                     and psutil.Process(new.pid).status() != psutil.STATUS_ZOMBIE
@@ -518,6 +670,25 @@ def verify_codex_replacement(
         if time.monotonic() >= deadline:
             return _report("verification-failed", detail="Codex replacement evidence did not arrive", local="FAILED")
         time.sleep(POLL_SECONDS)
+
+
+def persist_verified_codex_headless(old: CodexRestartIdentity, report: dict, command: list[str]) -> bool:
+    """Persist the mode only while the verified replacement still owns its recipient."""
+    try:
+        if report.get("reason") != "restarted" or type(report.get("replacement_pid")) is not int:
+            return False
+        new = codex_restart_identity(old.session)
+        if (
+            (new.session, new.pane, new.thread, new.generation) != (old.session, old.pane, old.thread, old.generation)
+            or (new.pid, new.started_at) == (old.pid, old.started_at)
+            or new.pid != report["replacement_pid"]
+            or not codex_shared_replacement_proved(command, new)
+            or codex_restart_identity(old.session) != new
+        ):
+            return False
+        return session_run_state.persist_codex_headless(new.session, new.generation, new.pid, new.started_at)
+    except (Refusal, OSError, ValueError, TypeError, KeyError, psutil.Error, portalocker.exceptions.LockException):
+        return False
 
 
 def attached_background_id(command_lines: list[list[str]]) -> str | None:
@@ -2408,6 +2579,7 @@ def _recover_codex_attempt(session: str, commands: dict, settings: dict, *, chec
             request["expected_version"],
             commands.get("codex_idle") or [],
             settings["relaunch_timeout_seconds"],
+            **({"require_shared": True} if request.get("codex_headless") is True else {}),
         )
     except (KeyError, TypeError, ValueError):
         raise Refusal("restart-fenced", "restart journal cannot be verified") from None
@@ -2415,6 +2587,12 @@ def _recover_codex_attempt(session: str, commands: dict, settings: dict, *, chec
         check_lock()
         if _object(request_path) != request:
             raise Refusal("restart-fenced", "restart journal changed during verification")
+        if (
+            request.get("codex_headless") is True
+            and report["reason"] == "restarted"
+            and not persist_verified_codex_headless(old, report, commands.get("codex_idle") or [])
+        ):
+            report = _report("verification-failed", detail="shared Codex mode could not be persisted", local="FAILED")
         succeeded = report["reason"] == "restarted"
         _atomic_json(
             result_path,
@@ -2446,6 +2624,110 @@ def codex_rollout_gate(cwd: Path, thread: str) -> None:
         raise Refusal("no-rollout", "the pinned Codex thread is not proved resumable")
 
 
+def codex_slot_holders(thread: str, *, exclude: set[int] | frozenset[int] = frozenset()) -> set[int]:
+    """Find live owners of the thread recorded in the local launcher slots."""
+    from .codex_session import IdentityError, _read, _recorded_writer
+
+    holders: set[int] = set()
+    try:
+        directory = config.get_xdg_state_home() / "sessions"
+        if not directory.is_dir():
+            raise ValueError("slot directory is unavailable")
+        for path in directory.glob("*.codex.json"):
+            doc = _read(path)
+            launch = doc["in_flight"]
+            if thread not in (doc.get("thread_id"), launch.get("attached_thread_id")):
+                continue
+            writer, pid, marker = _recorded_writer(launch)
+            if pid in exclude:
+                continue
+            probe = probe_for()
+            if not probe.is_present(pid):
+                continue
+            current = probe.capture_identity(pid)
+            if current is None or current.backend != writer["backend"]:
+                raise ValueError("slot owner identity cannot be checked")
+            if current.marker == marker:
+                holders.add(pid)
+        return holders
+    except (IdentityError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise Refusal("holder-unverified", "launcher slot owners cannot be checked") from exc
+
+
+def codex_local_holder_gate(identity: CodexRestartIdentity) -> list[dict]:
+    """Refuse other local rollout writers and capture the old client's descendants."""
+    from . import codex_local_holders
+    from .codex_session import codex_home
+
+    try:
+        agent = psutil.Process(identity.pid)
+        if agent.create_time() != identity.started_at:
+            raise ValueError("agent identity changed")
+        children = agent.children(recursive=True)
+        descendants = [{"pid": child.pid, "identity": asdict(_identity(child.pid))} for child in children]
+        expected = {identity.pid, *(item["pid"] for item in descendants)}
+        writers = codex_local_holders.rollout_writers(codex_home(), identity.thread)
+        if (
+            writers - expected
+            or codex_slot_holders(identity.thread, exclude=expected)
+            or agent.create_time() != identity.started_at
+        ):
+            raise ValueError("another process writes the rollout or the agent changed")
+        return sorted(descendants, key=lambda item: item["pid"])
+    except (codex_local_holders.Unavailable, OSError, ValueError, psutil.Error) as exc:
+        raise Refusal("holder-unverified", "local rollout ownership cannot be proved") from exc
+
+
+async def codex_terminal_fallback_proved(client, session: str, thread: str, pid: int, started_at: float) -> bool:
+    """Prove the failed pinned driver can fall back on this host, without launching it.
+
+    The check cannot see another machine or a private server without an open rollout.
+    Its caller must immediately revalidate the pin at the eventual exec boundary.
+    """
+    from . import codex_daemon, codex_local_holders
+    from .codex_session import codex_home
+
+    try:
+        if (
+            type(pid) is not int
+            or pid != os.getpid()
+            or not _number(started_at)
+            or psutil.Process(pid).create_time() != started_at
+            or not codex_pinned_launch_mode(session, thread)
+        ):
+            return False
+        diagnostic = await client.call("server/diagnostics", {})
+        server = diagnostic.get("process") if isinstance(diagnostic, dict) else None
+        server_pid = server.get("id") if isinstance(server, dict) else None
+        if type(server_pid) is not int or server_pid <= 1:
+            return False
+        daemon = psutil.Process(server_pid)
+        if daemon.uids().real != os.getuid():
+            return False
+        daemon_started = daemon.create_time()
+        if not await codex_daemon.thread_absent_from_daemon(client, thread, server_pid, daemon_started):
+            return False
+        if codex_local_holders.rollout_writers(codex_home(), thread) or codex_slot_holders(thread, exclude={pid}):
+            return False
+        return (
+            psutil.Process(pid).create_time() == started_at
+            and codex_pinned_launch_mode(session, thread)
+            and await codex_daemon.thread_absent_from_daemon(client, thread, server_pid, daemon_started)
+        )
+    except (
+        codex_daemon.DaemonLost,
+        codex_daemon.Refused,
+        codex_local_holders.Unavailable,
+        Refusal,
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        psutil.Error,
+    ):
+        return False
+
+
 def _close_pidfd(fd: int) -> None:
     os.close(fd)
 
@@ -2458,6 +2740,7 @@ def restart_codex(
     check: bool = False,
     pre_signal: Callable[[], None] | None = None,
     expected_identity: CodexRestartIdentity | None = None,
+    to_headless: bool = False,
 ) -> dict:
     """One fenced Codex action; an uncertain result remains fenced for recovery.
 
@@ -2481,6 +2764,12 @@ def restart_codex(
             raise Refusal("identity", "detached Codex target changed")
         command = commands.get("codex_idle") or []
         managed = codex_managed_gate(identity, settings)
+        persisted_headless = session_run_state.codex_headless_preference(
+            identity.session, identity.generation, identity.pid, identity.started_at
+        )
+        headless_requested = to_headless or bool(managed.metadata.get("codex_headless")) or persisted_headless
+        if headless_requested:
+            codex_headless_preflight(managed)
         expected_version = codex_installed_version(managed)
         old_publisher = codex_host_evidence(command, identity)
         if old_publisher is None:
@@ -2505,6 +2794,7 @@ def restart_codex(
                 Path(psutil.Process(managed.supervisor_pid).cwd()) / (managed.metadata.get("worktree_dir") or "")
             ).resolve()
             codex_rollout_gate(cwd, identity.thread)
+            old_descendants = codex_local_holder_gate(identity) if headless_requested else []
             if check:
                 return _report("ready", local="VERIFIED")
             if pre_signal is not None:
@@ -2527,10 +2817,12 @@ def restart_codex(
                 "old_child_identity": asdict(managed.child_identity),
                 "old_agent_pid": identity.pid,
                 "old_agent_identity": asdict(managed.agent_identity),
+                **({"old_descendants": old_descendants} if headless_requested else {}),
                 "owner_pid": os.getpid(),
                 "owner_identity": asdict(_identity(os.getpid())),
                 "script_digest": _digest(managed.script),
                 "expected_version": expected_version,
+                "codex_headless": headless_requested,
                 "expires_at": time.time()
                 + max(settings["request_lifetime_floor_seconds"], settings["relaunch_timeout_seconds"]),
             }
@@ -2560,6 +2852,10 @@ def restart_codex(
                     raise Refusal("identity", "Codex supervisor or publisher changed before action")
                 codex_relaunch_gate(session)
                 codex_rollout_gate(cwd, identity.thread)
+                if headless_requested:
+                    codex_headless_preflight(managed)
+                    if codex_local_holder_gate(identity) != old_descendants:
+                        raise Refusal("holder-unverified", "Codex child processes changed before action")
                 recheck()
                 _record_codex_signal(request_path, request)
                 recheck()
@@ -2578,7 +2874,13 @@ def restart_codex(
                     signal_attempted = True
                     os.kill(identity.pid, signal.SIGTERM)
                 report = verify_codex_replacement(
-                    identity, old_publisher, managed, expected_version, command, settings["relaunch_timeout_seconds"]
+                    identity,
+                    old_publisher,
+                    managed,
+                    expected_version,
+                    command,
+                    settings["relaunch_timeout_seconds"],
+                    **({"require_shared": True} if request.get("codex_headless") is True else {}),
                 )
             except Refusal as exc:
                 report = _report(exc.reason, detail=exc.detail)
@@ -2589,6 +2891,14 @@ def restart_codex(
             finally:
                 if pidfd is not None:
                     _close_pidfd(pidfd)
+            if (
+                request.get("codex_headless") is True
+                and report["reason"] == "restarted"
+                and not persist_verified_codex_headless(identity, report, command)
+            ):
+                report = _report(
+                    "verification-failed", detail="shared Codex mode could not be persisted", local="FAILED"
+                )
             succeeded = report["reason"] == "restarted"
             _atomic_json(
                 result_path,
@@ -2919,6 +3229,12 @@ def _claude_child_pin(session: str, title: str, request: dict) -> tuple[int, str
         return 1, ""
 
 
+def _codex_request_digest(request: dict) -> str:
+    """Bind a launch receipt to every field of its durable authorization."""
+    encoded = json.dumps(request, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _codex_child_pin(session: str, request: dict, path: Path) -> tuple[int, str]:
     """Resolve an explicitly authorized Codex restart, or leave the child fenced.
 
@@ -2981,6 +3297,25 @@ def _codex_child_pin(session: str, request: dict, path: Path) -> tuple[int, str]
                 {"old_agent_pid": request[f"{prefix}_pid"], "old_agent_identity": request[f"{prefix}_identity"]}
             )
 
+        if request.get("codex_headless") is True:
+            from . import codex_local_holders
+            from .codex_session import codex_home
+
+            try:
+                descendants = request.get("old_descendants")
+                if not isinstance(descendants, list):
+                    raise ValueError("old child process identities are unavailable")
+                for child in descendants:
+                    if not isinstance(child, dict):
+                        raise ValueError("invalid old child process identity")
+                    _clear_proof({"old_agent_pid": child.get("pid"), "old_agent_identity": child.get("identity")})
+                if codex_local_holders.rollout_writers(codex_home(), thread):
+                    raise ValueError("another local process has the rollout open for writing")
+                if codex_slot_holders(thread):
+                    raise ValueError("another launcher slot owns the thread")
+            except codex_local_holders.Unavailable as exc:
+                raise ValueError("local rollout ownership cannot be checked") from exc
+
         @contextlib.contextmanager
         def receipt_fence():
             if owner_alive:
@@ -3005,6 +3340,7 @@ def _codex_child_pin(session: str, request: dict, path: Path) -> tuple[int, str]
                 json.dump(
                     {
                         "request_id": request["request_id"],
+                        "request_digest": _codex_request_digest(request),
                         "child_pid": os.getppid(),
                         "child_start_time": psutil.Process(os.getppid()).create_time(),
                     },
@@ -3072,6 +3408,48 @@ def codex_launch_pin(session: str) -> tuple[int, str]:
         return 0, f"{thread} {version}"
     except (Refusal, OSError, ValueError, TypeError):
         return 1, ""
+
+
+def codex_pinned_launch_mode(session: str, thread: str) -> bool:
+    """Read the mode only for the child that consumed this exact restart pin.
+
+    This does not prove the resumed thread is usable; the controller must verify
+    the replacement separately before retiring the authorization.
+    """
+    try:
+        path = state_paths(session)[2]
+        request = _object(path)
+        identity = CodexRestartIdentity(**request["identity"])
+        receipt = _object(_launch_path(session, request))
+        parent = os.getppid()
+        mode = request.get("codex_headless", False)
+        if (
+            request.get("version") != 2
+            or request.get("engine") != "cx"
+            or request.get("session") != session
+            or request.get("status") != "signalled"
+            or request.get("thread") != thread
+            or identity.session != session
+            or identity.thread != thread
+            or identity.pane != request.get("pane")
+            or identity.generation != request.get("generation")
+            or type(mode) is not bool
+            or not _number(request.get("expires_at"))
+            or time.time() >= request["expires_at"]
+            or receipt.get("request_id") != request.get("request_id")
+            or receipt.get("request_digest") != _codex_request_digest(request)
+            or receipt.get("child_pid") != parent
+            or receipt.get("child_start_time") != psutil.Process(parent).create_time()
+            or psutil.Process(parent).ppid() != request.get("supervisor_pid")
+            or not _same(request["supervisor_pid"], request["supervisor_identity"])
+            or _digest(config.get_xdg_state_home() / "sessions" / f"{session}.sh") != request["script_digest"]
+            or str(Path.cwd().resolve()) != request["cwd"]
+            or _object(path) != request
+        ):
+            raise ValueError("restart authorization changed")
+        return mode
+    except (OSError, KeyError, TypeError, ValueError, psutil.Error) as exc:
+        raise Refusal("restart-fenced", "pinned Codex launch mode is not proved") from exc
 
 
 def observer_verdict(record: dict, command: list[str] | None) -> str:
@@ -4224,6 +4602,7 @@ def restart(
     event_completion: bool = False,
     pre_signal: Callable[[], None] | None = None,
     expected_codex_identity: CodexRestartIdentity | None = None,
+    to_headless: bool = False,
 ) -> dict:
     """One command path; callers never acquire a lock on a helper's behalf.
 
@@ -4262,7 +4641,14 @@ def restart(
             if expected_codex_identity is not None and identity != expected_codex_identity:
                 raise Refusal("identity", "detached Codex target changed") from exc
             if not check and not detached and identity.pane == os.environ.get("TMUX_PANE"):
-                readiness = restart_codex(codex_session, settings, commands, check=True, expected_identity=identity)
+                readiness = restart_codex(
+                    codex_session,
+                    settings,
+                    commands,
+                    check=True,
+                    expected_identity=identity,
+                    to_headless=to_headless,
+                )
                 if readiness["reason"] != "ready":
                     return readiness
                 token = str(uuid.uuid4())
@@ -4279,6 +4665,7 @@ def restart(
                             codex_session,
                             token,
                             json.dumps(asdict(identity)),
+                            *(["headless"] if to_headless else []),
                         ],
                         stdin=subprocess.DEVNULL,
                         stdout=subprocess.DEVNULL,
@@ -4299,7 +4686,10 @@ def restart(
                 check=check,
                 pre_signal=pre_signal,
                 expected_identity=identity,
+                to_headless=to_headless,
             )
+        if to_headless:
+            raise Refusal("no-mechanism", "shared-daemon restart is available only for Codex")
         if expected_codex_identity is not None:
             raise Refusal("identity", "detached Codex target is now another client")
         session, pane = _pane(record)
@@ -4450,15 +4840,15 @@ def dispatch_internal_restart(argv: list[str]) -> int:
     if action == "restart-detached" and len(argv) == 2:
         report = restart(argv[1], detached=True)
         return 0 if report["reason"] == "restarted" else 1
-    if action == "restart-detached" and len(argv) == 4:
+    if action == "restart-detached" and len(argv) in (4, 5):
         try:
             path = codex_detached_result_path(argv[1], argv[2])
             identity = CodexRestartIdentity(**json.loads(argv[3]))
         except (ValueError, TypeError):
             return 1
-        if identity.session != argv[1]:
+        if identity.session != argv[1] or (len(argv) == 5 and argv[4] != "headless"):
             return 1
-        report = restart(argv[1], detached=True, expected_codex_identity=identity)
+        report = restart(argv[1], detached=True, expected_codex_identity=identity, to_headless=len(argv) == 5)
         _atomic_json(path, report)
         return 0 if report["reason"] == "restarted" else 1
     if action == "restart-auto" and len(argv) == 2:

@@ -27,6 +27,7 @@ from test_codex_notification_publisher import (
     _publisher_settings,
     _read_log,
     _reset_logs,
+    _seed_registry,
     _world_config,
     _write_config,
     posix_only,
@@ -44,6 +45,7 @@ def _run_two_supervisor_cycles(
     block = _codex_thread_block(_world_config(env_world))
     _reset_logs(env_world)
     state_dir = tmp / "state" / "ai-cli-utils"
+    _seed_registry(state_dir, generation)
     child_script = tmp / "child-cycle.sh"
     child_script.write_text(
         f"""

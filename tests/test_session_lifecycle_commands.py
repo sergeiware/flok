@@ -184,6 +184,44 @@ def test_given_codex_confirmation_when_the_thread_is_known_then_start_command_ru
     assert calls()[-1] == ["up", NAME, "--client", "codex", "--pid", str(agent.pid), "--session-id=thread-1"]
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["codex", "resume", "--remote", "unix:///tmp/socket", "11111111-1111-4111-8111-111111111111"],
+        ["python", "-m", "ai_cli.codex_headless", "11111111-1111-4111-8111-111111111111"],
+    ],
+)
+def test_resume_start_command_receives_thread_without_a_startup_hook(tmp_path, calls, agents, command):
+    agent = agents("codex")
+    name, generation = _run("cx", tmp_path, agent)
+    assert state.record_agent(name, agent.pid, generation, cmdline=command) is None
+    assert calls()[-1] == [
+        "up",
+        NAME,
+        "--client",
+        "codex",
+        "--pid",
+        str(agent.pid),
+        "--session-id=11111111-1111-4111-8111-111111111111",
+    ]
+
+
+def test_ambiguous_resume_identity_is_not_announced(tmp_path, calls, agents):
+    agent = agents("codex")
+    name, generation = _run("cx", tmp_path, agent)
+    command = ["codex", "resume", "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]
+    assert state.record_agent(name, agent.pid, generation, cmdline=command) is None
+    assert calls()[-1] == ["up", NAME, "--client", "codex", "--pid", str(agent.pid)]
+
+
+def test_resume_option_value_is_not_a_thread_id(tmp_path, calls, agents):
+    agent = agents("codex")
+    name, generation = _run("cx", tmp_path, agent)
+    command = ["codex", "resume", "--model", "11111111-1111-4111-8111-111111111111"]
+    assert state.record_agent(name, agent.pid, generation, cmdline=command) is None
+    assert calls()[-1] == ["up", NAME, "--client", "codex", "--pid", str(agent.pid)]
+
+
 @pytest.mark.parametrize(("args", "registered"), [([], ["codex"]), (["--headless"], [])])
 def test_only_a_session_with_its_own_codex_process_registers_from_the_confirmation(
     args, registered, tmp_path, monkeypatch, calls, agents

@@ -673,6 +673,9 @@ def _restart_options(func):
     ):
         func = click.option(short, long, is_flag=False, flag_value="", default=None, help=help_text)(func)
     func = click.option(
+        "-G", "--restart-headless", is_flag=True, help="Move a Codex restart to the shared daemon (requires -X or -Y)"
+    )(func)
+    func = click.option(
         *EVENT_COMPLETION_OPTIONS,
         is_flag=True,
         help="Return a JSON launch receipt without waiting for replacement registration (requires -X)",
@@ -680,13 +683,17 @@ def _restart_options(func):
     return click.option("-j", "--json", "restart_json", is_flag=True, help="Print restart results as JSON")(func)
 
 
-def _restart_cli(restart_session, restart_check, restart_json, options=None, *, event_completion=False):
+def _restart_cli(
+    restart_session, restart_check, restart_json, options=None, *, event_completion=False, restart_headless=False
+):
     from . import session_restart as restart
 
     if restart_session is not None and restart_check is not None:
         raise click.UsageError("choose --restart-session or --restart-check")
     if event_completion and restart_session is None:
         raise click.UsageError("--event-completion requires --restart-session")
+    if restart_headless and restart_session is None and restart_check is None:
+        raise click.UsageError("--restart-headless requires --restart-session or --restart-check")
     restart_json = restart_json or event_completion
     target = restart_check if restart_check is not None else restart_session
     check = restart_check is not None
@@ -695,7 +702,9 @@ def _restart_cli(restart_session, restart_check, restart_json, options=None, *, 
             target = _restart_launch_target(
                 target, check, options, json_output=restart_json, event_completion=event_completion
             )
-        report = restart.restart(target or None, check=check, event_completion=event_completion)
+        report = restart.restart(
+            target or None, check=check, event_completion=event_completion, to_headless=restart_headless
+        )
     except (
         restart.Refusal,
         _config.ProjectPrefixError,
@@ -799,7 +808,7 @@ def _restart_launch_target(target, check, options, *, json_output=False, event_c
 @click.option("-V", "--version", is_flag=True, help="Show version and exit")
 @_restart_options
 @click.pass_context
-def _cli_group(ctx, version, restart_session, restart_check, restart_json, event_completion):
+def _cli_group(ctx, version, restart_session, restart_check, restart_json, event_completion, restart_headless):
     """Unified AI CLI for Claude Code, Antigravity (agy), Pi, and Codex.
 
     Every command and subcommand is listed below with its one-line use, then again in the
@@ -809,8 +818,14 @@ def _cli_group(ctx, version, restart_session, restart_check, restart_json, event
     if version:
         _out.raw(Untagged.VERSION, _launch_install._pkg_version_string())
         ctx.exit(0)
-    if restart_session is not None or restart_check is not None or event_completion:
-        _restart_cli(restart_session, restart_check, restart_json, event_completion=event_completion)
+    if restart_session is not None or restart_check is not None or event_completion or restart_headless:
+        _restart_cli(
+            restart_session,
+            restart_check,
+            restart_json,
+            event_completion=event_completion,
+            restart_headless=restart_headless,
+        )
     if ctx.invoked_subcommand is None:
         _out.raw(Untagged.HELP, ctx.get_help())
         ctx.exit(0)
@@ -953,8 +968,16 @@ def cmd_c(ctx, **options):
     restart_check = options.pop("restart_check")
     restart_json = options.pop("restart_json")
     event_completion = options.pop("event_completion")
-    if restart_session is not None or restart_check is not None or event_completion:
-        _restart_cli(restart_session, restart_check, restart_json, options, event_completion=event_completion)
+    restart_headless = options.pop("restart_headless")
+    if restart_session is not None or restart_check is not None or event_completion or restart_headless:
+        _restart_cli(
+            restart_session,
+            restart_check,
+            restart_json,
+            options,
+            event_completion=event_completion,
+            restart_headless=restart_headless,
+        )
     _session_cli._dispatch_session("c", ctx, options)
 
 

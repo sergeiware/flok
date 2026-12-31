@@ -909,6 +909,14 @@ under the restart lock immediately before acting. It reports success only after 
 thread returns in a new process with a new publisher and the installed Codex version.
 A failed verification remains fenced and does not trigger a second restart.
 
+Use `ai --restart-headless -Y NAME` to check a Codex session's migration to the
+shared service, then `ai --restart-headless -X NAME` to perform it. The restart
+keeps the same thread and relaunch policy. A verified detached session keeps that
+mode on later relaunches. If a detached launch cannot be confirmed, the terminal
+launch is attempted only after the shared service is proved not to hold the thread.
+The local holder check cannot see a client on another machine or a private server
+that has no rollout file open.
+
 An installer can additionally write `restart-session.d/mcp-servers.toml` to
 recognize configured servers whose wrappers exec another program or rewrite the
 process title. The file is a trust artifact: generate it from verified installed

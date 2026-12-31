@@ -1,5 +1,6 @@
 """A restart target must still be the same live Codex thread and process."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -52,3 +53,61 @@ def test_reused_process_id_is_refused(world, monkeypatch):
     monkeypatch.setattr(session_restart.psutil, "Process", lambda _: SimpleNamespace(create_time=lambda: 10.0))
     with pytest.raises(session_restart.Refusal, match="identity"):
         session_restart.codex_restart_identity("cx-example")
+
+
+@pytest.mark.parametrize("change", ["none", "thread", "process", "writer", "unconfirmed"])
+def test_headless_identity_needs_confirmed_slot_and_exact_live_driver(world, monkeypatch, change):
+    monkeypatch.setattr(live_sessions, "live_codex_sessions", list)
+    doc = {"slot": "cx-example", "phase": "confirmed", "thread_id": THREAD, "in_flight": {}}
+    monkeypatch.setattr(codex_session, "_read", lambda _: doc)
+    monkeypatch.setattr(codex_session, "_recorded_writer", lambda _: ({"backend": "test"}, 123, 7))
+    monkeypatch.setattr(session_restart, "_same", lambda *_: change != "writer")
+    command = ["python", "-m", "ai_cli.codex_headless", THREAD]
+    if change == "thread":
+        command[-1] = "other"
+    if change == "unconfirmed":
+        doc["phase"] = "unconfirmed"
+    process = SimpleNamespace(
+        create_time=lambda: 10.0 if change == "process" else 9.0,
+        cmdline=lambda: command,
+        is_running=lambda: True,
+        status=lambda: "running",
+    )
+    monkeypatch.setattr(session_restart.psutil, "Process", lambda _: process)
+    if change == "none":
+        assert session_restart.codex_restart_identity("cx-example").thread == THREAD
+    else:
+        with pytest.raises(session_restart.Refusal, match="identity"):
+            session_restart.codex_restart_identity("cx-example")
+
+
+@pytest.mark.parametrize("change", ["none", "loaded", "writer", "slot", "driver", "pin", "daemon"])
+def test_terminal_fallback_requires_exact_pin_absence_and_no_local_holder(monkeypatch, change):
+    from ai_cli import codex_daemon, codex_local_holders
+
+    restart = session_restart
+    monkeypatch.setattr(restart.os, "getpid", lambda: 123)
+    monkeypatch.setattr(restart.os, "getuid", lambda: 500)
+    monkeypatch.setattr(restart, "codex_pinned_launch_mode", lambda *_: change != "pin")
+    monkeypatch.setattr(restart, "codex_slot_holders", lambda *_args, **_kwargs: {222} if change == "slot" else set())
+    monkeypatch.setattr(codex_local_holders, "rollout_writers", lambda *_: {222} if change == "writer" else set())
+
+    def process(pid):
+        return SimpleNamespace(
+            create_time=lambda: (11 if change == "driver" else 9) if pid == 123 else 7,
+            uids=lambda: SimpleNamespace(real=501 if change == "daemon" else 500),
+        )
+
+    monkeypatch.setattr(restart.psutil, "Process", process)
+
+    class Client:
+        async def call(self, method, _params):
+            assert method == "server/diagnostics"
+            return {"process": {"id": 456}}
+
+    async def absent(*_):
+        return change != "loaded"
+
+    monkeypatch.setattr(codex_daemon, "thread_absent_from_daemon", absent)
+    result = asyncio.run(restart.codex_terminal_fallback_proved(Client(), "cx-example", THREAD, 123, 9))
+    assert result is (change == "none")

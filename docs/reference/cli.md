@@ -171,6 +171,7 @@ Every command and subcommand is listed below with its one-line use, then again i
 | `-V` | `--version` |  | Show version and exit |
 | `-j` | `--json` |  | Print restart results as JSON |
 | `-E` | `--event-completion` |  | Return a JSON launch receipt without waiting for replacement registration (requires -X) |
+| `-G` | `--restart-headless` |  | Move a Codex restart to the shared daemon (requires -X or -Y) |
 | `-Y` | `--restart-check` | `TEXT` | Check restart gates without acting; optional target |
 | `-X` | `--restart-session` | `TEXT` | Restart one idle managed session; optional title, UUID or tmux name |
 | `-h` | `--help` |  | Show this message and exit. |
@@ -355,6 +356,7 @@ Arguments:
 | `-r` | `--resume` |  | Resume the existing session NAME names (its title, first name or index; running or stopped). Refuses, creating nothing, when no session holds NAME |
 | `-j` | `--json` |  | Print restart results as JSON |
 | `-E` | `--event-completion` |  | Return a JSON launch receipt without waiting for replacement registration (requires -X) |
+| `-G` | `--restart-headless` |  | Move a Codex restart to the shared daemon (requires -X or -Y) |
 | `-Y` | `--restart-check` | `TEXT` | Check restart gates without acting; optional target |
 | `-X` | `--restart-session` | `TEXT` | Restart one idle managed session; optional title, UUID or tmux name |
 | `-h` | `--help` |  | Show this message and exit. |

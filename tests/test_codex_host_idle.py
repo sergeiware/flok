@@ -166,3 +166,64 @@ def test_publisher_replacement_before_action_is_refused(monkeypatch, identity):
     with restart.codex_host_fence(identity, ["probe"]) as recheck:
         with pytest.raises(restart.Refusal):
             recheck()
+
+
+def shared_answer(target):
+    return {
+        "identity": asdict(target),
+        "observed_at": 100.0,
+        "shared_daemon": {
+            "thread": target.thread,
+            "loaded": True,
+            "remote_control_connected": True,
+        },
+        "recipient": {
+            "session": target.session,
+            "thread": target.thread,
+            "pid": target.pid,
+            "started_at": target.started_at,
+            "addressable": True,
+        },
+    }
+
+
+def shared_probe(monkeypatch, identity, payload):
+    monkeypatch.setattr(restart.time, "time", lambda: 101.0)
+
+    def run(argv, **_kwargs):
+        result = dict(payload)
+        result.setdefault("host", argv[argv.index("--host") + 1])
+        result.setdefault("nonce", argv[argv.index("--nonce") + 1])
+        return SimpleNamespace(returncode=0, stdout=json.dumps(result))
+
+    monkeypatch.setattr(restart.subprocess, "run", run)
+    return restart.codex_shared_replacement_proved(["probe"], identity)
+
+
+def test_shared_replacement_requires_fresh_thread_and_recipient_evidence(monkeypatch, identity):
+    assert shared_probe(monkeypatch, identity, shared_answer(identity))
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["host", "nonce", "old", "thread", "unloaded", "disconnected", "recipient", "pid", "start"],
+)
+def test_shared_replacement_refuses_unproved_identity(monkeypatch, identity, change):
+    payload = shared_answer(identity)
+    if change in ("host", "nonce"):
+        payload[change] = "other"
+    elif change == "old":
+        payload["observed_at"] = 90.0
+    elif change == "thread":
+        payload["shared_daemon"]["thread"] = "other"
+    elif change == "unloaded":
+        payload["shared_daemon"]["loaded"] = False
+    elif change == "disconnected":
+        payload["shared_daemon"]["remote_control_connected"] = False
+    elif change == "recipient":
+        payload["recipient"]["addressable"] = False
+    elif change == "pid":
+        payload["recipient"]["pid"] += 1
+    else:
+        payload["recipient"]["started_at"] += 1
+    assert not shared_probe(monkeypatch, identity, payload)

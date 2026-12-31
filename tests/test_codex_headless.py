@@ -21,13 +21,14 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import posix_shell
 import pytest
 from click.testing import CliRunner
 from process_wait import process_wait_seconds
 
-from ai_cli import codex_headless
+from ai_cli import codex_daemon, codex_headless
 from ai_cli.session_script import get_engine_script
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the shared daemon and pseudo-terminals are POSIX-only")
@@ -144,7 +145,9 @@ def until(condition, what: str):
 class Pane:
     """The session's launch command on a pseudo-terminal, read as a person sees it."""
 
-    def __init__(self, root: Path, daemon: Daemon, *, first: bool = True, args=(), env=None) -> None:
+    def __init__(
+        self, root: Path, daemon: Daemon, *, first: bool = True, headless: bool = True, args=(), env=None
+    ) -> None:
         import pty
 
         self.record = root / "state" / "slot.codex.json"
@@ -171,7 +174,10 @@ class Pane:
         self.process = subprocess.Popen(
             [
                 *(sys.executable, "-m", "ai_cli.codex_session", "launch", str(self.record), str(self.cwd)),
-                *("cx-myproject-1", str(first).lower(), "local-tmux", "--headless", "--", *args),
+                *("cx-myproject-1", str(first).lower(), "local-tmux"),
+                *(["--headless"] if headless else []),
+                "--",
+                *args,
             ],
             stdin=terminal,
             stdout=terminal,
@@ -267,6 +273,7 @@ def test_new_session_starts_a_named_thread_with_its_policy_and_confirms_the_exac
     assert "hidden" not in json.dumps(started)
     assert not [name for name in variables if "TOKEN" in name]
     assert daemon.sent("thread/name/set") == [{"threadId": MINE, "name": "myproject-1"}]
+    assert daemon.sent("thread/loaded/list"), "the shared daemon must list the thread before confirmation"
     slot = session.slot()
     assert (slot["phase"], slot["thread_id"], slot["result"]) == ("confirmed", MINE, "live-only")
     assert slot["in_flight"]["writer"]["pid"] == session.process.pid
@@ -285,6 +292,69 @@ def test_first_finished_turn_makes_the_thread_resumable_by_the_next_launch(daemo
     second.shows("runs in the shared daemon")
     assert [params["threadId"] for params in daemon.sent("thread/resume")] == [MINE]
     assert len(daemon.sent("thread/start")) == 1
+
+
+@posix_only
+def test_attended_supervisor_relaunches_a_migrated_session_detached(daemon, pane, root):
+    first = pane()
+    first.shows("runs in the shared daemon")
+    daemon.finish_turn(MINE, first.cwd)
+    until(lambda: first.slot()["result"] == "confirmed", "the slot kept the rollout")
+    first.type("/quit\n")
+    assert first.ends() == 0
+
+    state = root / "state" / "ai-cli-utils"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "iterm2-sessions.json").write_text(
+        json.dumps(
+            {
+                "schema": 2,
+                "sessions": [
+                    {
+                        "kind": "local",
+                        "name": "cx-myproject-1",
+                        "generation": "generation",
+                        "run_state": "running",
+                        "boot_recipe": {"engine": "cx", "options": {"codex_headless": True}},
+                    }
+                ],
+            }
+        )
+    )
+    prompt = state / "gg-resume-prompt-cx-myproject-1.codex"
+    prompt.write_text("continue the work")
+    second = pane(first=False, headless=False, env={"AI_CLI_RUN_GENERATION": "generation"})
+    second.shows("runs in the shared daemon")
+    assert [params["threadId"] for params in daemon.sent("thread/resume")] == [MINE]
+    sent = until(lambda: daemon.sent("turn/start"), "the preserved resume prompt")
+    assert sent[0]["input"][0]["text"] == "continue the work"
+    assert not prompt.exists()
+
+
+@posix_only
+def test_migrated_relaunch_refuses_when_its_slot_is_missing(daemon, pane, root):
+    state = root / "state" / "ai-cli-utils"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "iterm2-sessions.json").write_text(
+        json.dumps(
+            {
+                "schema": 2,
+                "sessions": [
+                    {
+                        "kind": "local",
+                        "name": "cx-myproject-1",
+                        "generation": "generation",
+                        "run_state": "running",
+                        "boot_recipe": {"engine": "cx", "options": {"codex_headless": True}},
+                    }
+                ],
+            }
+        )
+    )
+    second = pane(first=False, headless=False, env={"AI_CLI_RUN_GENERATION": "generation"})
+    assert second.ends() != 0
+    assert not daemon.sent("thread/start")
+    assert not daemon.sent("thread/resume")
 
 
 @posix_only
@@ -457,6 +527,191 @@ def _script(**options) -> str:
     return get_engine_script("cx", "myproject-1", "cx-myproject-1", "cx-", "myproject", **options)
 
 
+def test_unlisted_shared_thread_is_not_confirmed(monkeypatch, tmp_path):
+    class Client:
+        async def call(self, method, _params):
+            if method == "thread/resume":
+                return {"thread": {"id": MINE, "path": None, "name": "session"}, "cwd": str(tmp_path), **UNLOCKED}
+            if method == "thread/loaded/list":
+                return {"data": [], "nextCursor": None}
+            raise AssertionError(method)
+
+    async def open_client(_path):
+        return Client()
+
+    monkeypatch.setattr(codex_headless.Client, "open", open_client)
+    monkeypatch.setattr(codex_headless, "publish_thread", lambda *_: pytest.fail("unlisted thread published"))
+    session = codex_headless.Session(codex_headless.Options(), MINE, "session", str(tmp_path), tmp_path / "socket")
+    with pytest.raises(codex_headless.Fatal, match="did not list"):
+        asyncio.run(session.open())
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        [{"data": [MINE, None], "nextCursor": None}],
+        [{"data": [MINE], "nextCursor": "a"}, {"data": [], "nextCursor": "b"}, {"data": [], "nextCursor": "a"}],
+    ],
+)
+def test_incomplete_shared_thread_census_is_refused(pages):
+    class Client:
+        async def call(self, _method, _params):
+            return pages.pop(0)
+
+    with pytest.raises(codex_daemon.Refused):
+        asyncio.run(codex_daemon.loaded_threads(Client()))
+
+
+def test_failed_open_does_not_remove_another_drivers_thread_file(monkeypatch, tmp_path):
+    existing = tmp_path / "thread.env"
+    existing.write_text("existing owner", encoding="utf-8")
+    monkeypatch.setattr(codex_headless, "thread_file", lambda _thread: existing)
+    session = codex_headless.Session(codex_headless.Options(), MINE, "session", str(tmp_path), tmp_path / "socket")
+
+    async def fail(_prompt):
+        raise codex_headless.Fatal("thread not proved")
+
+    monkeypatch.setattr(session, "run", fail)
+    with pytest.raises(codex_headless.Fatal, match="thread not proved"):
+        asyncio.run(codex_headless.drive(session, None))
+    assert existing.read_text(encoding="utf-8") == "existing owner"
+
+
+def test_pinned_initial_daemon_loss_exits_to_the_fallback_path(monkeypatch, tmp_path):
+    monkeypatch.setenv("AI_CLI_CODEX_PINNED_FALLBACK", "pending")
+    session = codex_headless.Session(codex_headless.Options(), MINE, "session", str(tmp_path), tmp_path / "socket")
+
+    async def lost():
+        raise codex_daemon.DaemonLost("connection ended")
+
+    monkeypatch.setattr(session, "open", lost)
+    with pytest.raises(codex_headless.Fatal, match="could not confirm"):
+        asyncio.run(session.run(None))
+
+
+@posix_only
+def test_headless_input_proof_refuses_kernel_bytes_and_buffered_draft(tmp_path):
+    import select
+    import tty
+
+    master, slave = os.openpty()
+    try:
+        tty.setcbreak(slave)
+        session = codex_headless.Session(codex_headless.Options(), MINE, "session", str(tmp_path), tmp_path / "socket")
+        session._opened = True
+        session.client = object()
+        lines = codex_headless.Lines(lambda _: None)
+        arrived = asyncio.Queue()
+        assert codex_headless.pane_input_empty(slave, lines, arrived, session)
+        os.write(master, b"draft")
+        assert select.select([slave], [], [], 5)[0] == [slave]
+        assert not codex_headless.pane_input_empty(slave, lines, arrived, session)
+        lines.feed(os.read(slave, 5))
+        assert not codex_headless.pane_input_empty(slave, lines, arrived, session)
+        lines.take()
+        assert codex_headless.pane_input_empty(slave, lines, arrived, session)
+        arrived.put_nowait(b"queued")
+        assert not codex_headless.pane_input_empty(slave, lines, arrived, session)
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def test_old_supervisor_namer_leaves_detached_prompt_for_the_driver(tmp_path, monkeypatch):
+    from ai_cli import codex_session, session_run_state
+
+    prompt = tmp_path / "prompt"
+    prompt.write_text("resume this work")
+    monkeypatch.setenv("AI_CLI_RUN_GENERATION", "generation")
+    monkeypatch.setattr(session_run_state, "codex_relaunch_headless", lambda *_: True)
+    monkeypatch.setattr(codex_session, "_ready", lambda *_: pytest.fail("namer touched a detached pane"))
+    reason = codex_session.name_session("session", tmux_target="cx-session", prompt_file=prompt)
+    assert reason == "the detached session names its own thread"
+    assert prompt.read_text() == "resume this work"
+
+
+def test_namer_refuses_if_session_becomes_detached_before_typing(tmp_path, monkeypatch):
+    from ai_cli import codex_session, session_run_state
+
+    prompt = tmp_path / "prompt"
+    prompt.write_text("resume this work")
+    monkeypatch.setenv("AI_CLI_RUN_GENERATION", "generation")
+    modes = iter([False, True])
+    monkeypatch.setattr(session_run_state, "codex_relaunch_headless", lambda *_: next(modes))
+    monkeypatch.setattr(codex_session, "_ready", lambda *_: True)
+    monkeypatch.setattr(codex_session, "_type_tmux", lambda *_: pytest.fail("namer typed into a detached pane"))
+    reason = codex_session.name_session("session", tmux_target="cx-session", prompt_file=prompt, home=tmp_path)
+    assert reason == "the detached session names its own thread"
+    assert prompt.read_text() == "resume this work"
+
+
+@pytest.mark.parametrize("failure", ["none", "first-proof", "second-proof", "version"])
+def test_failed_detached_open_falls_back_only_after_two_proofs(monkeypatch, tmp_path, failure):
+    import psutil
+
+    from ai_cli import codex_session, session_restart
+    from ai_cli.session_launch import terminal
+
+    class Handoff(BaseException):
+        pass
+
+    plan = {
+        "session": "cx-example",
+        "thread": MINE,
+        "version": "2.3.4",
+        "config": "hooks=1",
+        "publisher": "",
+        "server_config": [],
+        "permissions": ["--sandbox", "workspace-write"],
+        "workspace": [],
+        "model_flags": [],
+        "extra": [],
+        "tui_extra": [],
+    }
+    monkeypatch.setenv(codex_session.FALLBACK_ENV, json.dumps(plan))
+    monkeypatch.setattr(psutil, "Process", lambda _: SimpleNamespace(create_time=lambda: 9.0))
+    checks = []
+
+    class Client:
+        async def close(self):
+            pass
+
+    async def open_client(_path):
+        return Client()
+
+    async def proved(*_args):
+        checks.append(True)
+        return not (failure == "first-proof" or (failure == "second-proof" and len(checks) == 2))
+
+    monkeypatch.setattr(codex_headless.Client, "open", open_client)
+    monkeypatch.setattr(session_restart, "codex_terminal_fallback_proved", proved)
+    monkeypatch.setattr(session_restart, "codex_pinned_launch_mode", lambda *_: True)
+    monkeypatch.setattr(codex_session, "_publisher_attach", lambda *_: None)
+    monkeypatch.setattr(codex_session, "exclusive_process_flags", lambda: ["--no-daemon"])
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0, stdout="codex-cli 9.0\n" if failure == "version" else "codex-cli 2.3.4\n"
+        ),
+    )
+    calls = []
+
+    def handoff(_program, argv):
+        calls.append(argv)
+        raise Handoff
+
+    monkeypatch.setattr(terminal, "_exec_handoff", handoff)
+    session = codex_headless.Session(codex_headless.Options(), MINE, "session", str(tmp_path), tmp_path / "socket")
+    if failure == "none":
+        with pytest.raises(Handoff):
+            asyncio.run(codex_headless.terminal_fallback(session))
+        assert calls[0][-3:] == ["resume", "--no-daemon", MINE]
+    else:
+        assert asyncio.run(codex_headless.terminal_fallback(session)) is False
+        assert calls == []
+
+
 def test_only_a_headless_script_asks_for_the_daemon_and_its_metadata_says_so():
     attended = _script(codex_args=["-m", "some-model"])
     headless = _script(codex_args=["-m", "some-model"], codex_headless=True)
@@ -583,3 +838,79 @@ def test_hooks_can_find_the_session_of_a_thread_while_its_driver_runs(root, daem
     assert not any("TOKEN" in line for line in lines)
     session.type("/quit\n")
     until(lambda: not record.exists(), "the record to go")
+
+
+def test_publisher_view_refuses_repeated_and_malformed_cursors():
+    from ai_cli import codex_thread_view
+
+    async def scenario(pages):
+        sent, returned = [], []
+
+        async def to_daemon(frame):
+            sent.append(frame)
+
+        async def to_client(frame):
+            returned.append(frame)
+
+        gate = codex_thread_view.Gate(lambda: MINE, to_client=to_client, to_daemon=to_daemon)
+        await gate.from_client({"id": 42, "method": "thread/loaded/list"})
+        for cursor in pages:
+            assert sent
+            request = sent.pop(0)
+            await gate.from_daemon({"id": request["id"], "result": {"data": [OTHER], "nextCursor": cursor}})
+        assert returned and "error" in returned[-1]
+        assert not sent
+
+    asyncio.run(scenario(["a", "b", "a"]))
+    asyncio.run(scenario([12]))
+
+
+@pytest.mark.parametrize("status", ["disabled", "connecting", "errored", "unknown", None])
+def test_remote_control_proof_refuses_every_nonconnected_state(status):
+    class Client:
+        async def call(self, method, params):
+            assert method == "remoteControl/status/read"
+            assert params is None
+            return {"status": status}
+
+    assert asyncio.run(codex_daemon.remote_control_connected(Client())) is False
+
+
+def test_remote_control_proof_accepts_connected_state():
+    class Client:
+        async def call(self, method, params):
+            assert method == "remoteControl/status/read"
+            assert params is None
+            return {"status": "connected"}
+
+    assert asyncio.run(codex_daemon.remote_control_connected(Client())) is True
+
+
+@pytest.mark.parametrize("fault", [None, "loaded", "pid", "pidtype", "birth", "changed", "malformed"])
+def test_proof_of_thread_absence_is_scoped_to_the_same_daemon(monkeypatch, fault):
+    from types import SimpleNamespace
+
+    class Client:
+        def __init__(self):
+            self.reads = 0
+
+        async def call(self, method, _params):
+            if method == "server/diagnostics":
+                self.reads += 1
+                pid = 101 if fault == "pid" or (fault == "changed" and self.reads == 2) else 100
+                return {"process": {"id": float(pid) if fault == "pidtype" else pid}}
+            assert method == "thread/loaded/list"
+            return {
+                "data": [MINE] if fault == "loaded" else ([1] if fault == "malformed" else [OTHER]),
+                "nextCursor": None,
+            }
+
+    from ai_cli import codex_daemon
+
+    monkeypatch.setattr(
+        codex_daemon.psutil,
+        "Process",
+        lambda _: SimpleNamespace(create_time=lambda: 11.0 if fault == "birth" else 10.0),
+    )
+    result = asyncio.run(codex_daemon.thread_absent_from_daemon(Client(), MINE, 100, 10.0))
+    assert result is (fault is None)
