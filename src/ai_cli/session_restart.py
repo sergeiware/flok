@@ -39,7 +39,7 @@ from typing import TypeGuard
 import portalocker
 import psutil
 
-from . import config, health_pacing, retry, session_health, session_run_state, tmux_binary
+from . import config, health_pacing, restart_programs, retry, session_health, session_run_state, tmux_binary
 from ._claude_registration import (
     CLAUDE_DIGEST_SCHEME,
     RegistrationIdentities,
@@ -86,8 +86,8 @@ class Refusal(Exception):
 
 
 class _UnclassifiedDescendant(Refusal):
-    def __init__(self, program: str):
-        super().__init__("background-work", f"unclassified live descendant: {program!r}")
+    def __init__(self, program: str, pid: int):
+        super().__init__("background-work", f"unclassified live descendant: {program!r} (pid {pid})")
 
 
 def _object(path: Path) -> dict:
@@ -1522,7 +1522,64 @@ def _mcp_commands(cwd: Path) -> list[tuple[str, list[str]]]:
                     if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
                         raise Refusal("background-work", "MCP arguments unreadable")
                     commands.append((server["command"], args))
+    return commands + _plugin_mcp_commands(cwd)
+
+
+def _plugin_mcp_commands(cwd: Path) -> list[tuple[str, list[str]]]:
+    """Servers of enabled plugins; an unreadable entry is no evidence, so it stays refused."""
+    home = Path.home() / ".claude"
+    try:
+        enabled: dict = {}
+        for settings in _settings(cwd):
+            enabled.update(settings.get("enabledPlugins", {}))
+        installed = _object(home / "plugins" / "installed_plugins.json")["plugins"].items()
+    except (Refusal, KeyError, AttributeError, TypeError, ValueError):
+        return []
+    commands = []
+    for name, installs in installed:
+        if enabled.get(name) is not True or not isinstance(installs, list):
+            continue
+        for install in installs:
+            if not isinstance(install, dict) or not isinstance(install.get("installPath"), str):
+                continue
+            if install.get("scope") in ("project", "local") and install.get("projectPath") != str(cwd):
+                continue
+            commands += _plugin_servers(Path(install["installPath"]))
     return commands
+
+
+def _plugin_servers(root: Path) -> list[tuple[str, list[str]]]:
+    commands = []
+    for path in (root / ".mcp.json", root / ".claude-plugin" / "plugin.json"):
+        try:
+            data = _object(path)
+        except Refusal:
+            continue
+        servers = data.get("mcpServers", data if path.name == ".mcp.json" else {})
+        for server in servers.values() if isinstance(servers, dict) else ():
+            if not isinstance(server, dict):
+                continue
+            words = [server.get("command"), *(server.get("args") or [])]
+            if all(isinstance(word, str) for word in words):
+                command, *args = (word.replace("${CLAUDE_PLUGIN_ROOT}", str(root)) for word in words)
+                commands.append((command, args))
+    return commands
+
+
+_SHELL_PROGRAMS = frozenset(
+    {"sh", "bash", "zsh", "dash", "ash", "ksh", "csh", "tcsh", "fish", "pwsh", "powershell", "cmd"}
+)
+
+
+def _mcp_launched(argv: list[str], args: list[str], cwd: Path) -> bool:
+    """A configured launcher handed this program's path and exec'd it in its own place."""
+    if not argv or not Path(argv[0]).is_absolute():
+        return False
+    program = _command_path(argv[0], cwd)
+    if program is None or {Path(argv[0]).stem.lower(), program.stem.lower()} & _SHELL_PROGRAMS:
+        return False
+    values = (arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg for arg in args)
+    return any(Path(value).is_absolute() and _command_path(value, cwd) == program for value in values)
 
 
 def _command_path(command: str, cwd: Path) -> Path | None:
@@ -1814,10 +1871,12 @@ def descendants_gate(pid: int, cwd: Path, session: str | None = None) -> None:
                         if server:
                             runtimes[child_id] = matching
                         if not server:
-                            for command, args in commands:
-                                if (args or born - started <= 60) and _mcp_matches(argv, command, args, cwd):
-                                    server = True
-                                    break
+                            at_start = born - started <= 60
+                            server = any(
+                                ((args or at_start) and _mcp_matches(argv, command, args, cwd))
+                                or (at_start and _mcp_launched(argv, args, cwd))
+                                for command, args in commands
+                            )
                 if session and not server and parent not in allowed:
                     own_watch = False
                     if parent == pid:
@@ -1849,7 +1908,7 @@ def descendants_gate(pid: int, cwd: Path, session: str | None = None) -> None:
                 program = argv[0] if argv else ""
                 if any(char.isspace() for char in program):
                     program = child.exe()
-                raise _UnclassifiedDescendant(Path(program).name or "unknown program")
+                raise _UnclassifiedDescendant(Path(program).name or "unknown program", child.pid)
         for root, matching in runtimes.items():
             _mcp_npx_descendants(helpers.get(root, []), matching, cwd)
     # SystemError: psutil on macOS can raise it reading a descendant's argv (sysctl
@@ -2024,6 +2083,11 @@ _RE_SHELL_RETURN_INTERRUPT_EXIT = re.compile(
 )
 _RE_SHELL_RETURN_AGENT_WAIT = re.compile(r"(?ms)^    # BEGIN SHELL RETURN agent-wait\n.*?^    # END SHELL RETURN\n")
 _RE_SHELL_RETURN_ANY = re.compile(r"(?ms)^    # BEGIN SHELL RETURN[^\n]*\n.*?^    # END SHELL RETURN\n")
+
+
+_RE_GUARDED_EXIT_RECORD = re.compile(
+    r"""(?m)^( *)\( trap '' INT; (.*record_shell_agent_exit\(\*sys\.argv\[1:\]\)' .*"\$agent_elapsed") \) \|\|$"""
+)
 
 
 def _normalize_program(text: str) -> str:
@@ -2265,6 +2329,8 @@ def _compatible(source: str, expected: str) -> bool:
     from .session_script import POSIX_AGENT_RUN, WINDOWS_AGENT_RUN, WINDOWS_CHILD_INT, rendered_terminal_reset
 
     candidate = expected
+    if not _RE_GUARDED_EXIT_RECORD.search(normalized_source):
+        candidate = _RE_GUARDED_EXIT_RECORD.sub(r"\1\2 ||", candidate)
     # Rebuild the trusted program before startup diagnostics moved the elapsed-time checks.
     if (
         "# BEGIN LAUNCH DIAGNOSTICS" in candidate and "# BEGIN LAUNCH DIAGNOSTICS" not in normalized_source
@@ -2334,6 +2400,21 @@ def _compatible(source: str, expected: str) -> bool:
             "if (( _child_status == 77 || _child_status == 79 )); then",
         )
     return candidate != expected and normalized_source == _normalize_program(candidate)
+
+
+def _certified(text: str, script: Path, metadata: dict, expected: str) -> bool:
+    """Whether a program is one flok generated, or rebuilds from the current template."""
+    from .session_launch.engine_command import _engine_script_from_meta
+
+    protocol = restart_programs.recorded_protocol(script, text)
+    if protocol is not None:
+        return protocol == restart_programs.RESTART_PROTOCOL
+    if _compatible(text, expected):
+        return True
+    if metadata.get("engine") != "c":
+        return False
+    tools = restart_programs.running_disallowed_tools(text)
+    return tools is not None and _compatible(text, _engine_script_from_meta(metadata, disallowed_tools=tools))
 
 
 def _tmux_pane_environment(session: str) -> dict[str, str]:
@@ -2455,7 +2536,7 @@ def managed_gate(record: dict, settings: dict, *, prepared: Managed | None = Non
             running_sources = [prepared.source]
         else:
             running_sources = [_script_source(supervisor, script), _script_source(child.pid, script)]
-        if not all(_compatible(text, expected) for text in (source, *running_sources)):
+        if not all(_certified(text, script, metadata, expected) for text in (source, *running_sources)):
             raise Refusal("supervisor-upgrade-required", "unknown running supervisor or child program")
         child_cwd = (Path(psutil.Process(supervisor).cwd()) / (metadata.get("worktree_dir") or "")).resolve()
         _restart_pin_gate(supervisor, child_cwd, session)
@@ -2526,7 +2607,7 @@ def codex_managed_gate(identity: CodexRestartIdentity, settings: dict) -> Manage
         expected = _engine_script_from_meta(metadata, expected_session=identity.session)
         source = script.read_text(encoding="utf-8")
         running = (_script_source(supervisor, script), _script_source(child.pid, script))
-        if not all(_compatible(text, expected) for text in (source, *running)):
+        if not all(_certified(text, script, metadata, expected) for text in (source, *running)):
             raise Refusal("supervisor-upgrade-required", "unknown running supervisor or child program")
         if not all(
             "ai internal codex-restart-pin" in text and "--expected-version" in text for text in (source, *running)

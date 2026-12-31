@@ -346,7 +346,7 @@ def test_given_core_certificate_when_live_runtime_differs_then_gate_refuses(core
         tree.child.cmdline = lambda: [*tree.argv, "extra"]
     with pytest.raises(restart.Refusal, match="background-work") as caught:
         restart.descendants_gate(1, tree.cwd)
-    assert caught.value.detail == f"unclassified live descendant: {Path(tree.argv[0]).name!r}"
+    assert caught.value.detail.startswith(f"unclassified live descendant: {Path(tree.argv[0]).name!r} (pid ")
 
 
 @pytest.mark.parametrize(

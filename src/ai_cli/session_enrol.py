@@ -17,6 +17,7 @@ from . import config, output, session_naming, session_reconcile, tmux_binary
 from . import session_registry as registry
 from . import session_run_state as state
 from .output import Untagged
+from .restart_programs import running_disallowed_tools
 
 
 def _pane_snapshot(name: str) -> tuple[str, list[str], int]:
@@ -309,6 +310,9 @@ def _live_recipe(name: str, cwd: str, argv: list[str], host: str) -> tuple[dict,
         replacement = _engine_script_from_meta(meta)
         actual = launches(source)
         current = launches(replacement)
+        tools = running_disallowed_tools(source) if engine == "c" else None
+        if tools is not None:
+            current |= launches(_engine_script_from_meta(meta, disallowed_tools=tools))
         current |= {line.replace(" $claude_mode_settings_flag $claude_mode_settings", "") for line in current}
         current |= {line.replace(f" --remote-control {shlex.quote(ai_name)}", "") for line in current}
         if not actual or not actual <= current:
