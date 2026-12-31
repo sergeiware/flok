@@ -1775,6 +1775,10 @@ def _launch_bare(
     os.environ.update(AI_SESSION_NAME=ai_name, AGENT_WAKE_SESSION=ai_name)
     if engine in ("c", "cx"):
         os.environ["CLAUDE_CODE_TASK_LIST_ID"] = ai_name
+    if engine == "c":
+        from .. import claude_connectors as _claude_connectors
+
+        os.environ[_claude_connectors.ENV_VAR] = _claude_connectors.resolve_connector_env_value(ai_name, target_root)
     try:
         command = _engine_command._bare_engine_command(
             engine,
@@ -2048,6 +2052,11 @@ def _launch_once(
     identity_flags = ["-e", f"AI_SESSION_NAME={ai_name}", "-e", f"AGENT_WAKE_SESSION={ai_name}"]
     if engine in ("c", "cx"):
         identity_flags += ["-e", f"CLAUDE_CODE_TASK_LIST_ID={ai_name}"]
+    if engine == "c":
+        from .. import claude_connectors as _claude_connectors
+
+        _conn_val = _claude_connectors.resolve_connector_env_value(ai_name, worktree_path or Path.cwd())
+        identity_flags += ["-e", f"{_claude_connectors.ENV_VAR}={_conn_val}"]
     once_args = (
         "-s",
         session_id,
