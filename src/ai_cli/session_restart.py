@@ -2024,6 +2024,16 @@ _RE_SHELL_RETURN_INTERRUPT_EXIT = re.compile(
 )
 _RE_SHELL_RETURN_AGENT_WAIT = re.compile(r"(?ms)^    # BEGIN SHELL RETURN agent-wait\n.*?^    # END SHELL RETURN\n")
 _RE_SHELL_RETURN_ANY = re.compile(r"(?ms)^    # BEGIN SHELL RETURN[^\n]*\n.*?^    # END SHELL RETURN\n")
+_PREVIOUS_GENERATION_TOKEN = (
+    "      generation_token=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))' 2>/dev/null || true)\n"
+)
+_CURRENT_GENERATION_TOKEN = (
+    "      if $_ai_probe; then\n"
+    "  " + _PREVIOUS_GENERATION_TOKEN + "      else\n"
+    "        # The registry and tmux fence must identify the same supervisor run.\n"
+    '        generation_token="$AI_CLI_RUN_GENERATION"\n'
+    "      fi\n"
+)
 
 
 def _normalize_program(text: str) -> str:
@@ -2236,6 +2246,8 @@ def _compatible(source: str, expected: str) -> bool:
     from .session_script import POSIX_AGENT_RUN, WINDOWS_AGENT_RUN, WINDOWS_CHILD_INT, rendered_terminal_reset
 
     candidate = expected
+    if "\n" + _PREVIOUS_GENERATION_TOKEN in normalized_source:
+        candidate = candidate.replace(_CURRENT_GENERATION_TOKEN, _PREVIOUS_GENERATION_TOKEN, 1)
     # Rebuild the trusted program before startup diagnostics moved the elapsed-time checks.
     if (
         "# BEGIN LAUNCH DIAGNOSTICS" in candidate and "# BEGIN LAUNCH DIAGNOSTICS" not in normalized_source
