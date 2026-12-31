@@ -9,7 +9,7 @@ import sys
 import uuid
 from pathlib import Path
 
-_CLOSED_SYSTEM_HELPERS = frozenset({"(sd-pam)", "ssh-agent", "sshd", "sshd-session", "systemd"})
+_CLOSED_SYSTEM_HELPERS = frozenset({"(sd-pam)", "chrome", "ssh-agent", "sshd", "sshd-session", "systemd"})
 
 
 class Unavailable(Exception):
@@ -17,7 +17,7 @@ class Unavailable(Exception):
 
 
 def _closed_system_helper(process: Path) -> bool:
-    """The kernel keeps session, login and key helpers closed even to their own user."""
+    """The kernel keeps session, login and key helpers and a sandboxed Chrome closed even to their own user."""
     return (process / "comm").read_text(encoding="utf-8").strip() in _CLOSED_SYSTEM_HELPERS
 
 
