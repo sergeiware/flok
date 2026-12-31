@@ -1103,3 +1103,22 @@ def test_given_a_relaunch_that_crashes_when_it_runs_then_the_traceback_is_in_its
     text = log.read_text(encoding="utf-8")
     assert "[launch] crash: Traceback (most recent call last):" in text
     assert "[launch] crash: ValueError: example relaunch crash" in text
+
+
+def test_given_recorded_name_holding_a_repo_alias_word_when_replayed_then_session_is_created(
+    detached_launch, boot_record, monkeypatch
+):
+    monkeypatch.setattr("ai_cli.config.registered_project_names", lambda: {"zz": "other-repo"})
+    monkeypatch.setattr(launch_identity, "_check_launch_title", lambda *a, **kw: None)
+    for check in ("validate_launch_input", "validate_script_metadata"):
+        monkeypatch.setattr(main._session_naming, check, lambda *a, **kw: None)
+    name = "c-myproject-host-zz-alpha"
+    boot_record["name"] = name
+    recipe = boot_record["boot_recipe"]
+    recipe["session_name"] = name
+    recipe["argv"][2] = name
+
+    session_commands._launch_recipe(boot_record)
+
+    created = [argv for argv, _ in detached_launch[0] if argv[:2] == ["tmux", "new-session"]]
+    assert [argv[argv.index("-s") + 1] for argv in created] == [name]

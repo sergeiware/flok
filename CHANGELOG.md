@@ -4,6 +4,10 @@ All notable changes to `flok` are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- The boot relaunch no longer refuses a recorded session whose name holds a repo alias word, such as a firstmate session whose role segment is also a registered alias.
+
 ## [0.11.0] - 2026-12-30
 
 ### Added
