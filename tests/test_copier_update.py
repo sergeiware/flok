@@ -1494,10 +1494,14 @@ def _uv_consumer_update(
     sync_returncode: int = 0,
     uv_on_path: bool = True,
     venv_self_ignored: bool = True,
+    ruff_pin: bool = False,
 ) -> tuple[str, str, Path, list[tuple[list[str], str | None]]]:
     """Update a uv consumer whose pre-commit hook needs a dev dependency only a sync installs."""
     _, project = _project_with_added_skill(tmp_path)
-    (project / "pyproject.toml").write_text('[project]\nname = "myproject"\nversion = "0.1.0"\n')
+    manifest = '[project]\nname = "myproject"\nversion = "0.1.0"\n'
+    if ruff_pin:
+        manifest += '[dependency-groups]\ndev = ["ruff==0.17.7"]\n'
+    (project / "pyproject.toml").write_text(manifest)
     if with_lockfile:
         (project / "uv.lock").write_text("version = 1\n")
     subprocess.run(["git", "add", "."], cwd=project, check=True)
@@ -1517,6 +1521,8 @@ def _uv_consumer_update(
         if command[0] == "/opt/fake-bin/uv":
             cwd = kwargs.get("cwd")
             syncs.append((command, None if cwd is None else str(cwd)))
+            if "--frozen" not in command:
+                (project / "uv.lock").write_text("version = 1\n")
             if sync_returncode == 0:
                 tool = project / ".venv" / "bin" / "dev-tool"
                 tool.parent.mkdir(parents=True)
@@ -1601,6 +1607,19 @@ def test_given_pyproject_without_uv_lock_when_committing_update_then_nothing_is_
     assert syncs == []
     assert status == "commitfail"
     assert "ModuleNotFoundError" in detail
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fixture hook is a POSIX shell script")
+def test_given_exact_ruff_pin_without_uv_lock_when_committing_update_then_it_syncs_and_commits_no_lock(tmp_path):
+    status, detail, project, syncs = _uv_consumer_update(tmp_path, with_lockfile=False, ruff_pin=True)
+
+    assert (status, detail) == ("ok", "")
+    assert syncs == [(["/opt/fake-bin/uv", "sync", "--all-extras", "--dev"], str(project))]
+    assert not (project / "uv.lock").exists()
+    tracked = subprocess.run(
+        ["git", "ls-files", "uv.lock", ".venv"], cwd=project, check=True, capture_output=True, text=True
+    ).stdout
+    assert tracked == ""
 
 
 def test_given_submodule_when_preparing_dependencies_then_it_is_initialized_before_sync(tmp_path):

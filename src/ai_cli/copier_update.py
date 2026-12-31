@@ -1545,29 +1545,39 @@ def _install_js_dependencies(wt_dir: Path, e2e_installs: dict[Path, tuple[str, s
 
 
 def _sync_python_dependencies(wt_dir: Path, environment_root: Path | None = None) -> str | None:
-    """Sync the consumer's locked uv environment in wt_dir; return an error message or None.
+    """Sync the consumer's uv environment in wt_dir; return an error message or None.
 
     A fresh worktree has no .venv, so a hook run through `uv run --no-sync` gets an empty environment.
-    `--frozen` uses uv.lock; all extras and the dev group provide hook dependencies.
+    `--frozen` uses uv.lock; all extras and the dev group provide hook dependencies. A project that pins
+    ruff exactly but has no uv.lock is synced too, and the lock that sync writes is removed.
     """
-    if not ((wt_dir / "pyproject.toml").is_file() and (wt_dir / "uv.lock").is_file()):
+    manifest = wt_dir / "pyproject.toml"
+    lockfile = wt_dir / "uv.lock"
+    if not manifest.is_file():
         return None
-    display = "uv sync --frozen --all-extras --dev"
+    locked = lockfile.is_file()
+    if not locked and '"ruff==' not in manifest.read_text(encoding="utf-8"):
+        return None
+    arguments = ["sync", *(["--frozen"] if locked else []), "--all-extras", "--dev"]
+    display = " ".join(["uv", *arguments])
     # shutil.which resolves uv.exe on Windows.
     uv_bin = shutil.which("uv")
     if uv_bin is None:
-        return f"dependency install: uv not found in PATH (needed for uv.lock); `{display}` not run"
+        needed_for = lockfile.name if locked else manifest.name
+        return f"dependency install: uv not found in PATH (needed for {needed_for}); `{display}` not run"
     env = (
         None if environment_root is None else {**os.environ, "UV_PROJECT_ENVIRONMENT": str(environment_root / ".venv")}
     )
     result = subprocess.run(
-        [uv_bin, "sync", "--frozen", "--all-extras", "--dev"],
+        [uv_bin, *arguments],
         cwd=wt_dir,
         capture_output=True,
         text=True,
         check=False,
         env=env,
     )
+    if not locked:
+        lockfile.unlink(missing_ok=True)
     if result.returncode != 0:
         output = (result.stderr.strip() or result.stdout.strip())[-2000:]
         return f"dependency install `{display}` failed with exit status {result.returncode}: {output}"
@@ -1961,7 +1971,8 @@ def _update_one_isolated(
             if not _worktree_removed(root, wt_dir, branch):
                 raise RuntimeError(f"backup anchor {ref}: worktree or branch cleanup failed")
             if filing_error:
-                return "recoveryfail", f"backup anchor {ref}: issue filing failed: {filing_error}"
+                reason = "\n".join(detail) if isinstance(detail, list) else detail
+                return "recoveryfail", f"backup anchor {ref}: issue filing failed: {filing_error}\n{status}: {reason}"
             if status == "pushfail" and not keep_commit:
                 return "recoveryfail", f"backup anchor {ref}: push failed without an unpushed commit; checkout removed"
             if status == "pushfail":

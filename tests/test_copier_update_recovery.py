@@ -850,6 +850,22 @@ def test_given_failing_pre_commit_hook_when_entry_runs_then_update_is_anchored_c
     assert "LEFTOVER KEPT" not in capsys.readouterr().out
 
 
+def test_given_issue_filing_fails_on_a_conflict_when_entry_runs_then_the_conflicted_paths_are_still_printed(
+    recovery_project, capsys
+):
+    project, _, current = recovery_project
+    refused = Mock(side_effect=RuntimeError("tracker refused"))
+
+    code, _ = _run(project, current, file_issue=refused)
+
+    assert code != 0
+    conflicts = refused.call_args[0][2]
+    assert conflicts
+    _, separator, after_refusal = capsys.readouterr().out.partition("tracker refused")
+    assert separator
+    assert all(path in after_refusal for path in conflicts)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the fixture hook is a POSIX shell script")
 def test_given_anchor_failure_on_commit_hook_error_when_entry_runs_then_worktree_is_retained(
     recovery_project, tmp_path, capsys
