@@ -12,6 +12,7 @@ import posix_shell
 import pytest
 
 from ai_cli import claude_connectors as cc
+from ai_cli.session_launch.engine_command import build_tmux_env_flags
 from ai_cli.session_script import get_engine_script
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the session script runs under bash")
@@ -83,7 +84,9 @@ def _script(name: str, worktree: Path) -> str:
     )
 
 
-def _launched_value(tmp_path: Path, name: str, *, python: str | None = None, inherited: str = "") -> tuple[str, str]:
+def _launched_value(
+    tmp_path: Path, name: str, *, python: str | None = None, inherited: str = "", override: str = ""
+) -> tuple[str, str]:
     """The connector setting the generated script exports, and what it wrote to the launch log."""
     broken = tmp_path / "bin"
     broken.mkdir(exist_ok=True)
@@ -107,6 +110,8 @@ def _launched_value(tmp_path: Path, name: str, *, python: str | None = None, inh
     env |= {"HOME": str(tmp_path), "PATH": f"{broken}{os.pathsep}{env['PATH']}"}
     if inherited:
         env[cc.ENV_VAR] = inherited
+    if override:
+        env[cc.OVERRIDE_VAR] = override
     done = subprocess.run(
         [posix_shell.require_bash(), str(harness)],
         capture_output=True,
@@ -133,7 +138,27 @@ def test_the_generated_script_asks_the_policy_on_every_launch(tmp_path: Path) ->
 def test_a_failed_policy_lookup_is_logged_and_changes_nothing(tmp_path: Path) -> None:
     value, log = _launched_value(tmp_path, "ops-1", python="false")
     assert value == "unset"
-    assert "claude connectors: policy lookup failed" in log
+    assert log.count("claude connectors: policy lookup failed") == 1
+
+
+@posix_only
+def test_an_override_reaches_the_pane_and_only_that_session(tmp_path: Path) -> None:
+    flags = build_tmux_env_flags({cc.OVERRIDE_VAR: "true"})
+    assert f"{cc.OVERRIDE_VAR}=true" in flags
+    assert not any(cc.OVERRIDE_VAR in flag for flag in build_tmux_env_flags({}))
+    cfg = tmp_path / "projects" / "ai-harness" / "config" / cc.DEFAULT_CONFIG_PATH.name
+    cfg.parent.mkdir(parents=True)
+    _write_policy(cfg)
+    assert _launched_value(tmp_path, "worker-1", override="true") == ("true", "")
+    assert "unset AI_CLI_CLAUDE_CONNECTORS" in _script("worker-1", tmp_path)
+
+
+def test_a_subdirectory_of_a_checkout_has_the_checkouts_name(tmp_path: Path) -> None:
+    deep = tmp_path / "personal-repo" / "src" / "pkg"
+    deep.mkdir(parents=True)
+    (tmp_path / "personal-repo" / ".git").mkdir()
+    assert cc.repo_name_from_path(deep) == "personal-repo"
+    assert cc.repo_name_from_path(tmp_path / "personal-repo" / ".worktrees" / "s" / "x") == "personal-repo"
 
 
 def test_the_generated_script_applies_a_group_that_matches_by_repository(

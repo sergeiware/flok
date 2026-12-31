@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import agy_session as _agy_session
+from .. import claude_connectors as _claude_connectors
 from .. import codex_session as _codex_session
 from .. import config as _config
 from .. import direnv_setup as _direnv_setup
@@ -301,6 +302,7 @@ _TMUX_FORWARDED_VARS = (
     "FM_HOME",
     "AI_SESSION_ROLE",
     _direnv_setup.BYPASS_ENV,
+    _claude_connectors.OVERRIDE_VAR,
 )
 
 

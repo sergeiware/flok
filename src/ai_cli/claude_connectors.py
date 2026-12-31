@@ -16,12 +16,13 @@ DEFAULT_CONFIG_PATH = Path.home() / "projects" / "ai-harness" / "config" / "clau
 def repo_name_from_path(path: Path | None) -> str:
     if path is None:
         return ""
-    parts = path.resolve().parts
+    resolved = path.resolve()
+    parts = resolved.parts
     if ".worktrees" in parts:
         idx = parts.index(".worktrees")
         if idx > 0:
             return parts[idx - 1]
-    return path.name
+    return next((p.name for p in (resolved, *resolved.parents) if (p / ".git").exists()), path.name)
 
 
 def _load_policy(config_path: Path) -> dict[str, Any]:

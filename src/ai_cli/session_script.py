@@ -2203,9 +2203,10 @@ def get_engine_script(
     if [[ "$engine" == "c" ]]; then
       if _cc_conn=$({shlex.quote(sys.executable)} -c 'from pathlib import Path; import sys; from ai_cli.claude_connectors import resolve_connector_env_value; print(resolve_connector_env_value(sys.argv[1], Path(sys.argv[2])) or "")' "$ai_name" "$PWD" 2>/dev/null); then
         if [[ -n "$_cc_conn" ]]; then export ENABLE_CLAUDEAI_MCP_SERVERS="$_cc_conn"; fi
-      elif [[ -n "${{_ai_launch_log:-}}" ]]; then
-        printf '%s\n' "claude connectors: policy lookup failed; setting left unchanged" >> "$_ai_launch_log"
+      else
+        printf '%s\n' "claude connectors: policy lookup failed; setting left unchanged" >> "${{_ai_launch_log:-/dev/stderr}}"
       fi
+      unset AI_CLI_CLAUDE_CONNECTORS
     fi
     # END RUN STATE
 
