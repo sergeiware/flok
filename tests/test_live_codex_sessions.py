@@ -61,6 +61,15 @@ def test_given_a_bound_live_codex_when_reading_the_census_then_returns_one_joine
     processes.assert_called_once_with(123)
 
 
+def test_given_an_extra_pane_when_reading_the_census_then_uses_the_bound_pane(host):
+    """The census must discover a session even when its task pane is also open."""
+    _, _, _, tmux, _, _, processes = host
+    tmux.return_value.stdout = PANE + f"{SESSION}\t%43\t456\t0\n"
+
+    assert live_codex_sessions() == [{"thread_id": THREAD, "registry_record_id": RECORD}]
+    processes.assert_called_once_with(123)
+
+
 @pytest.mark.parametrize(
     "pane_output",
     [
@@ -68,10 +77,19 @@ def test_given_a_bound_live_codex_when_reading_the_census_then_returns_one_joine
         PANE.replace("\t0\n", "\t1\n"),
         PANE.replace("%42", "%43"),
         PANE.replace(SESSION, "cx-myproject-2"),
-        PANE + PANE.replace("%42", "%43"),
+        PANE.replace("\t0\n", "\t1\n") + f"{SESSION}\t%43\t456\t0\n",
+        f"{SESSION}\t%43\t456\t0\n",
         PANE + PANE.replace(SESSION, "cx-myproject-2"),
     ],
-    ids=["missing", "dead", "wrong-pane", "wrong-session", "two-panes", "linked-pane"],
+    ids=[
+        "missing",
+        "dead",
+        "wrong-pane",
+        "wrong-session",
+        "dead-bound-with-extra",
+        "missing-bound-with-extra",
+        "linked-pane",
+    ],
 )
 def test_given_an_unverified_pane_when_reading_the_census_then_omits_the_session(host, pane_output):
     _, _, _, tmux, _, _, processes = host

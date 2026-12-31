@@ -119,12 +119,12 @@ def live_codex_sessions() -> list[LiveCodexSession] | None:
             or not 0 < written_at < math.inf
         ):
             continue
-        session_panes = panes.get(session, [])
+        session_panes = [pane for pane in panes.get(session, []) if pane[0] == binding.get("pane_id")]
         identifiers = records.get(session, [])
         if len(session_panes) != 1 or len(identifiers) != 1 or identifiers[0] is None:
             continue
         pane, pid, dead = session_panes[0]
-        if dead or pane != binding.get("pane_id") or pane_uses[pane] != 1:
+        if dead or pane_uses[pane] != 1:
             continue
         try:
             root = psutil.Process(pid)
