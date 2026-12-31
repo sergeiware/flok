@@ -172,3 +172,5 @@ docs/social/TEMPLATE.md
 # state, never repo content.
 /.*.lock
 .beads/.~issues.jsonl.*
+
+.beads/
