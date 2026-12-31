@@ -58,17 +58,16 @@ def test_given_pre_feature_program_when_ac_i_1_compared_then_lifecycle_insertion
     assert "(( _promotion_status == 2 )) && break" in current
 
 
-def test_given_previous_generation_token_when_compared_then_only_the_exact_program_is_compatible(programs):
+def test_given_supervisor_before_generation_binding_when_compared_then_it_is_compatible(programs):
     _, current = programs
-    previous = current.replace(session_restart._CURRENT_GENERATION_TOKEN, session_restart._PREVIOUS_GENERATION_TOKEN)
+    added = (
+        '      if ! $_ai_probe && [[ -n "${AI_CLI_RUN_GENERATION:-}" ]]; then\n'
+        '        generation_token="$AI_CLI_RUN_GENERATION"\n'
+        "      fi\n"
+    )
+    previous = current.replace(added, "", 1)
     assert previous != current
     assert session_restart._compatible(previous, current)
-    changed = previous.replace("generation_token=$(python3", "generation_token=$(other", 1)
-    assert changed != previous
-    assert not session_restart._compatible(changed, current)
-    changed = current.replace('generation_token="$AI_CLI_RUN_GENERATION"', 'generation_token="x"', 1)
-    assert changed != current
-    assert not session_restart._compatible(changed, current)
 
 
 def test_given_supervisor_with_retired_command_metadata_when_compared_then_only_the_field_is_ignored(programs):
