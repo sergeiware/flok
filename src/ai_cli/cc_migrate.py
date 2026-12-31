@@ -41,7 +41,9 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -248,12 +250,44 @@ class MigrationResult:
     warnings: list[str] = field(default_factory=list)
 
 
+def _same_directory(recorded: str, root: str) -> bool:
+    try:
+        return recorded == root or (bool(recorded) and Path(recorded).samefile(root))
+    except OSError:
+        return False
+
+
+def _make_durable(path: Path) -> None:
+    if path.is_symlink() or (path.is_dir() and sys.platform == "win32"):
+        return
+    fd = os.open(path, os.O_RDWR if sys.platform == "win32" else os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _stage_sidecar(source: Path, dest_dir: Path) -> Path:
+    staged = Path(tempfile.mkdtemp(dir=dest_dir, prefix=f".{source.name}.", suffix=".tmp"))
+    try:
+        shutil.copytree(source, staged, symlinks=True, dirs_exist_ok=True)
+        for child in staged.rglob("*"):
+            _make_durable(child)
+        _make_durable(staged)
+    except BaseException:
+        shutil.rmtree(staged, ignore_errors=True)
+        raise
+    return staged
+
+
 def _require_session_stopped(transcript: Path, title: str | None, cwd: str, claude_home: Path | None) -> None:
     from .session_adopt import live_sessions
 
     for running in live_sessions(claude_home):
-        unidentified_match = not running.session_id and title and running.name == title and running.cwd == cwd
-        if running.session_id == transcript.stem or unidentified_match:
+        unidentified_match = (
+            not running.session_id and title and running.name == title and _same_directory(running.cwd, cwd)
+        )
+        if running.session_id.casefold() == transcript.stem.casefold() or unidentified_match:
             raise ValueError(
                 f"Claude Code session {running.name or transcript.stem} is still running (pid {running.pid}); "
                 "exit it before migrating"
@@ -283,8 +317,9 @@ def migrate_session(
     found, destination worktree missing, source and destination being one
     transcript, the session still running, or destination transcript or sidecar
     already present (without ``force``). The destination is written under a
-    temporary name, re-read line-for-line and then renamed into place; the source
-    is removed only after that.
+    temporary name, re-read line-for-line and then published; the source is
+    removed only after that, and only if it has not changed since it was read.
+    A destination sidecar replaced under ``force`` is kept beside the new one.
     """
     if not title and not session_id:
         raise ValueError("select the session to migrate with a title or a session UUID")
@@ -315,7 +350,7 @@ def migrate_session(
     sidecar_src = source_dir / src_jsonl.stem
     sidecar_dest = dest_dir / src_jsonl.stem if sidecar_src.is_dir() else None
     if sidecar_dest is not None and sidecar_dest.exists() and not force:
-        raise ValueError(f"destination sidecar {sidecar_dest} already exists (use --force to merge into it)")
+        raise ValueError(f"destination sidecar {sidecar_dest} already exists (use --force to replace it)")
 
     warnings: list[str] = []
     found_title = transcript_title(src_jsonl)
@@ -326,6 +361,9 @@ def migrate_session(
         )
 
     src_str, dest_str = str(source_root), str(dest_root)
+    if not dry_run:
+        _require_session_stopped(src_jsonl, found_title, src_str, claude_home)
+    src_stat = src_jsonl.stat()
     lines = rewritten = 0
     out_lines: list[str] = []
     with src_jsonl.open("r", encoding="utf-8") as fh:
@@ -351,19 +389,17 @@ def migrate_session(
             warnings=warnings,
         )
 
-    _require_session_stopped(src_jsonl, found_title, src_str, claude_home)
-
     dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # Preserve the source mtime: resume scans are ordered newest-first, and a
-    # migrated three-day-old session should not outrank a genuinely newer one.
-    src_stat = src_jsonl.stat()
     handle, temporary = tempfile.mkstemp(dir=dest_dir, prefix=f".{dest_jsonl.name}.", suffix=".tmp")
     staged = Path(temporary)
+    staged_sidecar: Path | None = None
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as out:
             out.write("".join(out_lines))
             out.flush()
             os.fsync(out.fileno())
+        # Preserve the source mtime: resume scans are ordered newest-first, and a
+        # migrated three-day-old session should not outrank a genuinely newer one.
         os.utime(staged, (src_stat.st_atime, src_stat.st_mtime))
 
         # Verify before any destructive step: every destination line must still
@@ -372,13 +408,37 @@ def migrate_session(
             dest_count = sum(1 for _ in fh)
         if dest_count != lines:
             raise ValueError(f"verification failed: wrote {dest_count} lines, expected {lines} — source left untouched")
-        replace_file(staged, dest_jsonl)
+        if sidecar_dest is not None:
+            staged_sidecar = _stage_sidecar(sidecar_src, dest_dir)
+        if force:
+            replace_file(staged, dest_jsonl)
+        else:
+            try:
+                os.link(staged, dest_jsonl)
+            except FileExistsError:
+                raise ValueError(
+                    f"destination transcript {dest_jsonl} already exists (use --force to overwrite)"
+                ) from None
+        if sidecar_dest is not None and staged_sidecar is not None:
+            if sidecar_dest.exists():
+                aside = sidecar_dest.with_name(f"{sidecar_dest.name}.replaced-{time.time_ns()}")
+                sidecar_dest.rename(aside)
+                warnings.append(f"the previous destination sidecar was kept at {aside}")
+            staged_sidecar.rename(sidecar_dest)
+        _make_durable(dest_dir)
     finally:
         staged.unlink(missing_ok=True)
+        if staged_sidecar is not None and staged_sidecar.exists():
+            shutil.rmtree(staged_sidecar, ignore_errors=True)
 
-    if sidecar_dest is not None:
-        shutil.copytree(sidecar_src, sidecar_dest, dirs_exist_ok=force)
-        if not keep_source:
+    if not keep_source:
+        _require_session_stopped(src_jsonl, found_title, src_str, claude_home)
+        now = src_jsonl.stat()
+        if (now.st_size, now.st_mtime_ns) != (src_stat.st_size, src_stat.st_mtime_ns):
+            raise ValueError(
+                f"{src_jsonl} changed during migration, so it was left in place; rerun with --force once it is idle"
+            )
+        if sidecar_dest is not None:
             shutil.rmtree(sidecar_src)
 
     moved = not keep_source

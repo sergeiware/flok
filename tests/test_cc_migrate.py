@@ -11,6 +11,7 @@ resume to find it.
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -341,11 +342,87 @@ def test_migrate_given_interrupted_copy_when_forced_then_previous_destination_is
     assert _source_transcript(roots).is_file()
 
 
-def test_migrate_given_existing_destination_sidecar_when_forced_then_merged_not_nested(roots):
+def _occupied_destination(roots):
     dest_dir = cc_project_dir(roots["worktree"], roots["home"])
-    (dest_dir / roots["uuid"] / "tool-results").mkdir(parents=True)
+    dest_dir.mkdir(parents=True)
     (dest_dir / f"{roots['uuid']}.jsonl").write_text("occupied\n")
-    migrate_session(roots["repo"], roots["worktree"], title="myproject-2", force=True, claude_home=roots["home"])
+    return dest_dir
+
+
+def _migrate(roots, **kwargs):
+    return migrate_session(roots["repo"], roots["worktree"], title="myproject-2", claude_home=roots["home"], **kwargs)
+
+
+def test_migrate_given_existing_destination_sidecar_when_forced_then_replaced_and_old_one_set_aside(roots):
+    dest_dir = _occupied_destination(roots)
+    (dest_dir / roots["uuid"]).mkdir()
+    (dest_dir / roots["uuid"] / "only-in-destination").write_text("keep")
+    _migrate(roots, force=True)
     assert (dest_dir / roots["uuid"] / "tool-results" / "r1.json").is_file()
     assert not (dest_dir / roots["uuid"] / roots["uuid"]).exists()
+    assert [p.read_text() for p in dest_dir.glob(f"{roots['uuid']}.replaced-*/only-in-destination")] == ["keep"]
     assert not (roots["src_dir"] / roots["uuid"]).exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs unprivileged symlinks")
+def test_migrate_given_link_in_destination_sidecar_when_forced_then_link_target_untouched(roots, tmp_path):
+    dest_dir = _occupied_destination(roots)
+    outside = tmp_path / "outside.json"
+    outside.write_text("mine")
+    (dest_dir / roots["uuid"] / "tool-results").mkdir(parents=True)
+    (dest_dir / roots["uuid"] / "tool-results" / "r1.json").symlink_to(outside)
+    _migrate(roots, force=True)
+    assert outside.read_text() == "mine"
+
+
+def test_migrate_given_sidecar_copy_failure_when_forced_then_destination_and_source_intact(roots, monkeypatch):
+    dest_dir = _occupied_destination(roots)
+
+    def fail(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(shutil, "copytree", fail)
+    with pytest.raises(OSError, match="disk full"):
+        _migrate(roots, force=True)
+    assert [p.name for p in dest_dir.iterdir()] == [f"{roots['uuid']}.jsonl"]
+    assert (dest_dir / f"{roots['uuid']}.jsonl").read_text() == "occupied\n"
+    assert _source_transcript(roots).is_file()
+
+
+def test_migrate_given_record_appended_during_copy_when_moved_then_source_kept(roots, monkeypatch):
+    real_utime = os.utime
+
+    def append_then_utime(path, *args, **kwargs):
+        with _source_transcript(roots).open("a") as out:
+            out.write("late record\n")
+        real_utime(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "utime", append_then_utime)
+    with pytest.raises(ValueError, match="changed during migration"):
+        _migrate(roots)
+    assert "late record" in _source_transcript(roots).read_text()
+    assert (roots["src_dir"] / roots["uuid"]).is_dir()
+
+
+def test_migrate_given_destination_created_during_copy_when_not_forced_then_not_overwritten(roots, monkeypatch):
+    dest = cc_project_dir(roots["worktree"], roots["home"]) / f"{roots['uuid']}.jsonl"
+    real_utime = os.utime
+
+    def occupy_then_utime(path, *args, **kwargs):
+        dest.write_text("someone else\n")
+        real_utime(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "utime", occupy_then_utime)
+    with pytest.raises(ValueError, match="already exists"):
+        _migrate(roots)
+    assert dest.read_text() == "someone else\n"
+    assert _source_transcript(roots).is_file()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs unprivileged symlinks")
+def test_migrate_given_running_session_recorded_through_a_link_when_migrated_then_refused(roots, tmp_path):
+    alias = tmp_path / "alias"
+    alias.symlink_to(roots["repo"], target_is_directory=True)
+    _mark_live(roots["home"], name="myproject-2", cwd=str(alias))
+    with pytest.raises(ValueError, match="still running"):
+        _migrate(roots)
