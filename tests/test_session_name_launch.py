@@ -25,6 +25,7 @@ from name_fleet import (
     policy_of,
     publish_list,
 )
+from recorded_conversation import record_claude
 
 from ai_cli import name_registry as reg
 from ai_cli import output
@@ -444,6 +445,7 @@ def test_given_a_labelled_title_held_here_with_no_session_when_resumed_by_name_t
     # row alone is also what a reservation made seconds earlier looks like.
     (tmp_path / "repo" / ".worktrees" / title).mkdir(parents=True)
     register_repo(tmp_path / "repo", REPO)
+    record_claude(tmp_path / "repo", title)
 
     assert named(launch, token, resume=True, bare=False) == title
 
@@ -601,6 +603,7 @@ def test_given_a_title_held_under_a_former_host_id_when_resumed_by_name_then_tha
 ):
     title = _held_under_a_former_host_id(build_fleet(tmp_path, monkeypatch), tmp_path)
     register_repo(tmp_path / "repo", REPO)
+    record_claude(tmp_path / "repo", title)
 
     assert named(launch, "cleo", resume=True, bare=False) == title
 

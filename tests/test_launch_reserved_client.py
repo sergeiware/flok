@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from conftest import run_cli
 from name_fleet import FLOW_BACKEND, HOST, HOST_ALIAS, NAMES, OTHER_HOST, REPO, STEM, build_fleet
+from recorded_conversation import record_codex
 
 from ai_cli import name_registry, session_naming, session_registry, session_run_state
 
@@ -213,10 +214,14 @@ def test_given_a_cached_owner_elsewhere_when_offline_then_reattach_refuses(launc
     assert_refusal(launches, ["ai", "cx", NAME, "-p", REPO, "-b", "-D"], "unreachable")
 
 
-def test_given_a_cached_local_owner_when_offline_then_resume_keeps_its_name(launches):
+def test_given_a_cached_local_owner_when_offline_then_resume_keeps_its_name(launches, tmp_path, monkeypatch):
     reserve(launches.fleet, NAME, "codex")
     title = f"{STEM}-{NAME}"
     (launches.repo / ".worktrees" / title).mkdir(parents=True)
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    record_codex(codex_home, title)
     launches.fleet.offline()
     code, out, err = run_cli(["ai", "cx", NAME, "-r", "-p", REPO, "-b", "-D"], launches.config)
     assert code == 0, out + err
