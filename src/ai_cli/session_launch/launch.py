@@ -53,7 +53,6 @@ from ..launch_reporter import LaunchReporter
 from ..output import Tag
 from . import agy_once as _agy_once
 from . import claude_resume as _claude_resume
-from . import conversation as _conversation
 from . import detached as _detached_launch
 from . import engine_command as _engine_command
 from . import identity as _session_identity
@@ -2998,17 +2997,9 @@ def _do_session_launch(
             sys.exit(1)
 
     if resume_target is not None and resume_target.title and not (remote or t3_launch or agy_recovery):
-        try:
-            _conversation.ensure_local(
-                engine, resume_target.title, _resume_root_path, dry_run=dry_run, reporter=reporter
-            )
-        except _transcript_restore.TranscriptRestoreError as exc:
-            if not dry_run:
-                _reuse_gate.record_resume(engine, resume_target.title, str(exc))
-            reporter.error("resume", str(exc))
-            sys.exit(1)
-        if not dry_run:
-            _reuse_gate.record_resume(engine, resume_target.title, "")
+        _reuse_gate.require_conversation(
+            engine, resume_target.title, _resume_root_path, dry_run=dry_run, reporter=reporter
+        )
 
     if dry_run and t3_launch:
         _, title = resolve_identity(plan_only=True)

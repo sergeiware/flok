@@ -18,7 +18,7 @@ from typing import NamedTuple
 
 from .. import config as _config
 from .. import firstmate as _firstmate
-from .. import name_registry, session_list_view, session_naming, session_peers, session_prune
+from .. import name_registry, session_list_view, session_naming, session_peers, session_prune, transcript_restore
 from .. import output as _out
 from .. import session as _session
 from .. import session_run_state as state
@@ -286,6 +286,21 @@ def _best_first(engine: str, offers: list[Offer]) -> list[Offer]:
     offers.sort(key=lambda offer: offer.changed, reverse=True)
     offers.sort(key=lambda offer: (offer.status in session_list_view.ACTIVE, bool(offer.alias), not offer.conversation))
     return offers
+
+
+def require_conversation(
+    engine: str, title: str, repo_root: Path | None, *, dry_run: bool, reporter: LaunchReporter
+) -> None:
+    """Exit 1 unless the conversation ``-r`` resumes is here or restored; record which."""
+    try:
+        _conversation.ensure_local(engine, title, repo_root, dry_run=dry_run, reporter=reporter)
+    except transcript_restore.TranscriptRestoreError as exc:
+        if not dry_run:
+            record_resume(engine, title, str(exc))
+        reporter.error("resume", str(exc))
+        sys.exit(1)
+    if not dry_run:
+        record_resume(engine, title, "")
 
 
 def require_reuse(
