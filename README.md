@@ -733,7 +733,7 @@ compatible replacement child, and sends SIGTERM only to the verified agent PID.
 If necessary, SIGKILL follows after the grace period and another identity and gate
 check. The pane and supervisor survive. A running program passes when `ai` recorded
 it on generating it, under the current restart protocol version, in
-`sessions/<session>.programs.json` beside the session script. A program without a
+`session-programs/<session>.json` in its state directory. A program without a
 record must match the current template, apart from known earlier forms and the
 connector policy's tool list. Unsupported running programs refuse with
 `supervisor-upgrade-required`. On macOS, compatibility requires proof that the

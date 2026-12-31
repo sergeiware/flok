@@ -32,7 +32,7 @@ def assert_refused(world):
 
 
 def forget_records(world):
-    world.script.with_name(f"{world.session}.programs.json").unlink()
+    (world.script.parent.parent / "session-programs" / f"{world.session}.json").unlink()
 
 
 def generate(world, **kwargs):

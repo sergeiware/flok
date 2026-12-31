@@ -17,7 +17,7 @@ _TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.*-]*")
 
 
 def _records_path(script_path: Path) -> Path:
-    return script_path.with_name(f"{script_path.stem}.programs.json")
+    return script_path.parent.parent / "session-programs" / f"{script_path.stem}.json"
 
 
 def _digest(program: str) -> str:
