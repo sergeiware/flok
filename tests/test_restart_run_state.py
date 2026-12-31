@@ -64,8 +64,10 @@ def test_equivalent_shell_paths_certify_but_other_edits_do_not(programs, tmp_pat
     shell.write_text("shell")
     alias = tmp_path / "alias"
     os.link(shell, alias)
-    expected = current.replace('bash "$_supervisor_script" --ai-cli-', f'{shell} "$_supervisor_script" --ai-cli-')
-    source = expected.replace(str(shell), str(alias))
+    expected = current.replace(
+        'bash "$_supervisor_script" --ai-cli-', f'{shlex.quote(str(shell))} "$_supervisor_script" --ai-cli-'
+    )
+    source = expected.replace(shlex.quote(str(shell)), shlex.quote(str(alias)))
     assert source != expected
     assert session_restart._equivalent_shell_invocations(source, expected) == source
     assert session_restart._compatible(source, expected)
