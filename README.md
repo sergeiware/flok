@@ -269,6 +269,21 @@ conversations whose Antigravity title exactly matches the session name or tmux
 slot and whose workspace matches. If several conversations match, the launcher
 uses the most recently modified one and prints the chosen ID.
 
+In a tmux session on Linux or macOS the launcher also follows the running client.
+It records the conversation on screen, also after `/new` or `/resume` inside the
+client, so the next relaunch opens that one. It gives that conversation the session
+name by typing `/rename NAME` when the input box is empty and the client is idle.
+It leaves alone a conversation held by another session, and a title that already
+matches. Once the record follows the client, the title search above no longer
+applies to that slot.
+
+Each launch passes `--project` for the repository the session runs in, creating a
+project named after the main checkout folder when none has that name, with the
+other settings of the default project. A default project that carries a repository
+name is renamed to the machine's host id. The client keeps a resumed conversation
+in the project it was created in, so only conversations started in the repository
+project are listed there. Confined launches pass no project.
+
 For an older conversation whose title does not identify the slot, use
 `ai g NAME -J UUID` to bind a known ID to a missing or unconfirmed slot.
 `agy conversations list` lists saved conversations on the host.

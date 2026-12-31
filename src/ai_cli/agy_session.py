@@ -989,7 +989,7 @@ def prepare(
                 raise IdentityError(proof.reason)
             if doc is not None:
                 decision = "adopt-confirmed"
-        elif start_fresh is None and (doc is None or "adopted_from" not in doc):
+        elif start_fresh is None and (doc is None or not ("adopted_from" in doc or doc.get("followed"))):
             names = {slot, ai_name} if ai_name else {slot}
             adopt_id = agy_client.newest_named_conversation(
                 resolved_cwd, names, owned=owned_cids, current=doc["conversation_id"] if doc is not None else None
@@ -1531,6 +1531,20 @@ def _run_print_child(exec_argv: list[str], stdin_payload: str | None) -> int:
     return status
 
 
+def _selects_project(args: Sequence[str]) -> bool:
+    return any(arg in {"--project", "--new-project"} or arg.startswith("--project=") for arg in _option_args(args))
+
+
+def _repository_project(cwd: Path) -> str | None:
+    from .agy_project import ensure_project
+
+    try:
+        return ensure_project(cwd)
+    except Exception as exc:
+        output.warning(output.Tag.SESSION, "session", f"Antigravity project not set: {exc}")
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     action = raw[0] if raw else ""
@@ -1641,6 +1655,9 @@ def main(argv: list[str] | None = None) -> int:
                     from .trust import ensure_agy_workspace_trusted
 
                     ensure_agy_workspace_trusted(cwd_path)
+                project = None
+                if not print_launch and not launcher and not _selects_project(combined_args):
+                    project = _repository_project(cwd_path)
                 restrict_env(os.environ)
                 os.environ["AI_SESSION_NAME"] = ai_name
                 os.environ["AGENT_WAKE_SESSION"] = ai_name
@@ -1651,6 +1668,8 @@ def main(argv: list[str] | None = None) -> int:
                 exec_argv = list(base_argv)
                 if sandbox and "--sandbox" not in exec_argv and "--sandbox" not in extra_args:
                     exec_argv.append("--sandbox")
+                if project:
+                    exec_argv.extend(["--project", project])
                 if target != "new":
                     output.emit(output.Tag.SESSION, "session", f"Resuming Antigravity conversation {target}", err=True)
                     exec_argv.extend(["--conversation", target])
