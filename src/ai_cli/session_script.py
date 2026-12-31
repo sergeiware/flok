@@ -407,7 +407,7 @@ def resolve_session_shell() -> str | None:
     for candidate in SESSION_SHELL_PREFERENCE:
         found = shutil.which(candidate)
         if found:
-            return str(Path(found).resolve())
+            return found
     return None
 
 

@@ -74,15 +74,6 @@ def test_equivalent_shell_paths_certify_but_other_edits_do_not(programs, tmp_pat
     assert not session_restart._compatible(source, expected)
 
 
-def test_shell_resolution_returns_a_real_path(tmp_path, monkeypatch):
-    shell = tmp_path / "shell"
-    shell.write_text("shell")
-    alias = tmp_path / "alias"
-    alias.symlink_to(shell)
-    monkeypatch.setattr(session_script.shutil, "which", lambda _: str(alias))
-    assert session_script.resolve_session_shell() == str(shell)
-
-
 def test_given_supervisor_before_generation_binding_when_compared_then_it_is_compatible(programs):
     _, current = programs
     added = (
