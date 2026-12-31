@@ -145,7 +145,7 @@ def test_a_failed_policy_lookup_is_logged_and_changes_nothing(tmp_path: Path) ->
 def test_an_override_reaches_the_pane_and_only_that_session(tmp_path: Path) -> None:
     flags = build_tmux_env_flags({cc.OVERRIDE_VAR: "true"})
     assert f"{cc.OVERRIDE_VAR}=true" in flags
-    assert not any(cc.OVERRIDE_VAR in flag for flag in build_tmux_env_flags({}))
+    assert f"{cc.OVERRIDE_VAR}=" in build_tmux_env_flags({})
     cfg = tmp_path / "projects" / "ai-harness" / "config" / cc.DEFAULT_CONFIG_PATH.name
     cfg.parent.mkdir(parents=True)
     _write_policy(cfg)

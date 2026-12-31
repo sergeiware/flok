@@ -1790,6 +1790,7 @@ def _launch_bare(
         connectors = _claude_connectors.resolve_connector_env_value(ai_name, target_root)
         if connectors is not None:
             os.environ[_claude_connectors.ENV_VAR] = connectors
+        os.environ.pop(_claude_connectors.OVERRIDE_VAR, None)
     try:
         command = _engine_command._bare_engine_command(
             engine,
@@ -2069,6 +2070,7 @@ def _launch_once(
         _conn_val = _claude_connectors.resolve_connector_env_value(ai_name, worktree_path or Path.cwd())
         if _conn_val is not None:
             identity_flags += ["-e", f"{_claude_connectors.ENV_VAR}={_conn_val}"]
+        identity_flags += ["-e", f"{_claude_connectors.OVERRIDE_VAR}="]
     once_args = (
         "-s",
         session_id,

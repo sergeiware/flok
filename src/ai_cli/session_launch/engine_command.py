@@ -302,7 +302,6 @@ _TMUX_FORWARDED_VARS = (
     "FM_HOME",
     "AI_SESSION_ROLE",
     _direnv_setup.BYPASS_ENV,
-    _claude_connectors.OVERRIDE_VAR,
 )
 
 
@@ -340,6 +339,7 @@ def build_tmux_env_flags(env: "Mapping[str, str]", *, launch_reason: str = "") -
     session relaunched after a reboot still carries that session's reason, and a new
     session must not inherit it. It is always emitted, empty when there is none, so a
     value left in a tmux server's global environment reaches no session either.
+    ``AI_CLI_CLAUDE_CONNECTORS`` is always emitted for that last reason too.
     """
     flags: list[str] = []
     for var in _TMUX_FORWARDED_VARS:
@@ -361,6 +361,8 @@ def build_tmux_env_flags(env: "Mapping[str, str]", *, launch_reason: str = "") -
         if value:
             flags += ["-e", f"{var}={value}"]
     flags += ["-e", f"{_LAUNCH_REASON_VAR}={launch_reason}"]
+    override = _claude_connectors.OVERRIDE_VAR
+    flags += ["-e", f"{override}={env.get(override, '')}"]
     return flags
 
 
