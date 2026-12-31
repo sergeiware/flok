@@ -22,6 +22,7 @@ from .output import Tag
 _OBSERVER_THREAD_READS = frozenset({"thread/read", "thread/items/list", "thread/queue/list"})
 _OWNER_THREAD_METHODS = _OBSERVER_THREAD_READS | frozenset(
     {
+        "mcpServer/resource/read",
         "thread/turns/list",
         "thread/name/set",
         "thread/queue/add",
@@ -94,6 +95,9 @@ _OWNER_MUTATION_FIELDS = {
     "thread/goal/get": frozenset({"threadId"}),
     "thread/goal/clear": frozenset({"threadId", "origin"}),
     "thread/unsubscribe": frozenset({"threadId"}),
+    "mcpServer/resource/read": frozenset(
+        {"threadId", "server", "uri", "environmentId", "connectorId", "originCallId", "target", "_meta"}
+    ),
     "thread/backgroundTerminals/clean": frozenset({"threadId"}),
     "thread/revert": frozenset({"threadId", "beforeTurnId"}),
     "thread/metadata/update": frozenset({"threadId", "gitInfo"}),

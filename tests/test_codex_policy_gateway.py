@@ -151,11 +151,18 @@ def test_given_owner_daily_commands_and_thread_switch_when_routed_then_allowed_a
                     ("thread/goal/clear", {"threadId": "t1"}),
                     ("thread/backgroundTerminals/clean", {"threadId": "t1"}),
                     ("account/usage/read", {}),
+                    (
+                        "mcpServer/resource/read",
+                        {"threadId": "t1", "server": "status", "uri": "ui://status/footer", "_meta": {"state": {}}},
+                    ),
                 ],
                 start=3,
             ):
                 reply = await call(rid, method, params)
                 assert "error" not in reply, (method, reply)
+
+            foreign_read = {"threadId": "other", "server": "status", "uri": "ui://status/footer"}
+            assert (await call(19, "mcpServer/resource/read", foreign_read))["error"]["code"] == -32001
 
             switched = await call(20, "thread/start", {})
             assert "error" not in switched, switched
