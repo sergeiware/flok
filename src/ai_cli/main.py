@@ -31,6 +31,7 @@ from . import native_deps as _native_deps
 from . import output as _out
 from . import process_manager as _process_manager
 from . import remote_machines as _remote_machines
+from . import restart_cli as _restart_cli_helpers
 from . import self_update as _self_update
 from . import session as _session
 from . import session_migrate_cli as _session_migrate_cli
@@ -101,8 +102,6 @@ from .output import Tag, Untagged
 from .process_manager import (  # noqa: F401
     _ensure_circusd,
 )
-from .restart_cli import restart_options as _restart_options
-from .restart_cli import show_restart_report
 from .session import (  # noqa: F401
     _AI_SESSION_RE,
     _resolve_is_remote,
@@ -667,6 +666,10 @@ def _naming_from_internal_args(args: list[str]) -> tuple[_session_identity._Nami
 # --- Click command tree ---
 
 
+def _restart_options(func):
+    return _restart_cli_helpers.restart_options(func)
+
+
 def _restart_cli(
     restart_session, restart_check, restart_json, options=None, *, event_completion=False, restart_headless=False
 ):
@@ -698,7 +701,7 @@ def _restart_cli(
         report = restart._report(getattr(exc, "reason", "target"), detail=str(exc))
     except (OSError, ValueError, subprocess.SubprocessError):
         report = restart._report("unavailable", detail="restart target or remote route unavailable")
-    show_restart_report(report, json_output=restart_json)
+    _restart_cli_helpers.show_restart_report(report, json_output=restart_json)
     raise SystemExit(
         0
         if report["reason"] in ("restarted", "ready", "detached")
