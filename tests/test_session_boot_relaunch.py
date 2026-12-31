@@ -185,6 +185,24 @@ def test_given_reboot_when_cli_runs_twice_then_ac_2_7_reservation_precedes_only_
     assert "already attempted in this boot" in result.output
 
 
+def test_given_a_replay_that_failed_when_the_host_reboots_again_then_it_is_retried(boot_cli, monkeypatch):
+    calls = []
+
+    def launch(record, **_kwargs):
+        calls.append(record)
+        if len(calls) == 1:
+            raise RuntimeError("example launch failure")
+
+    monkeypatch.setattr(session_commands, "_launch_recipe", launch, raising=False)
+    assert boot_cli.invoke().exit_code == 1
+    monkeypatch.setattr(registry, "current_boot_id", lambda: "later-boot")
+
+    result = boot_cli.invoke()
+
+    assert result.exit_code == 0, result.output
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize("failed", [False, True])
 def test_given_attempt_then_reattach_when_retried_then_ac_2_11_reservation_and_policy_survive(
     boot_cli, monkeypatch, failed
