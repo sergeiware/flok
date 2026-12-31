@@ -1,1 +1,1 @@
-- Claude Code launches can switch claude.ai connectors on or off per session, and drop named tools per group, from `~/projects/ai-harness/config/claude-connectors.toml`. Without that file nothing changes; `AI_CLI_CLAUDE_CONNECTORS=true|false` overrides it for one launch.
+- Claude Code launches can switch claude.ai connectors on or off per session, and drop named tools per group, from a host's connector policy file. Without that file nothing changes; `AI_CLI_CLAUDE_CONNECTORS=true|false` overrides it for one launch.
