@@ -1,1 +1,0 @@
-- `ai --restart-headless -X NAME` can resume an idle Codex thread in the shared service while preserving the session's relaunch policy.

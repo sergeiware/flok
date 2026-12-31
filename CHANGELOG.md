@@ -4,6 +4,13 @@ All notable changes to `flok` are documented in this file.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-31
+
+### Added
+
+- `ai --restart-headless -X NAME` can resume an idle Codex thread in the shared service while preserving the session's relaunch policy.
+- New Codex terminal sessions open a Beads board in a lower tmux pane when the launcher is available. Disable it with `[codex_companion] enabled = false`, or set a host override under `[codex_companion.hosts.<host>]`.
+
 ### Fixed
 
 - A session whose boot relaunch failed, or was cut off by a second reboot, is tried again at the next boot instead of being kept down.
