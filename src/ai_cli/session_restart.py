@@ -2561,6 +2561,43 @@ def managed_gate(record: dict, settings: dict, *, prepared: Managed | None = Non
         raise Refusal("supervisor-upgrade-required", "supervisor compatibility cannot be established") from exc
 
 
+def _codex_pane_generation(session: str, pane: str, supervisor: str, token: str) -> str:
+    """Return the run generation that the pane's ownership token stands for.
+
+    Current session scripts write the run generation itself on the tmux session.
+    Older scripts that still run wrote a separate random token, and the registry
+    recorded that token beside the run generation when the supervisor began. That
+    recorded pair counts only for the same supervisor process and tmux session.
+    Any other token is returned unchanged, so the caller's comparison refuses it.
+    """
+    from . import session_registry
+
+    try:
+        rows = [
+            row
+            for row in session_registry.load_registry()["sessions"]
+            if row.get("name") == session and row.get("kind") == "local"
+        ]
+        if len(rows) != 1:
+            return token
+        recorded = rows[0].get("supervisor_identity") or {}
+        owner = recorded.get("tmux") or {}
+        generation = recorded.get("generation")
+        if (
+            not token
+            or not isinstance(generation, str)
+            or not generation
+            or generation != rows[0].get("generation")
+            or owner.get("generation") != token
+            or str(recorded.get("pid")) != supervisor
+        ):
+            return token
+        session_id = _run(tmux_binary.argv("display-message", "-p", "-t", pane, "#{session_id}")).strip()
+        return generation if session_id and session_id == owner.get("session_id") else token
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, session_registry.RegistryError):
+        return token
+
+
 def codex_managed_gate(identity: CodexRestartIdentity, settings: dict) -> Managed:
     """Prove a Codex process belongs to a known, replaceable pane supervisor.
 
@@ -2588,7 +2625,14 @@ def codex_managed_gate(identity: CodexRestartIdentity, settings: dict) -> Manage
             .strip()
             .split("\t")
         )
-        if len(shown) != 5 or shown[:2] != [identity.session, identity.pane] or shown[3] != identity.generation:
+        if (
+            len(shown) != 5
+            or shown[:2] != [identity.session, identity.pane]
+            or (
+                shown[3] != identity.generation
+                and _codex_pane_generation(identity.session, identity.pane, shown[2], shown[3]) != identity.generation
+            )
+        ):
             raise Refusal("identity", "Codex pane or generation changed")
         supervisor = int(shown[2])
         script = config.get_xdg_state_home() / "sessions" / f"{identity.session}.sh"
@@ -3422,7 +3466,10 @@ def _codex_child_pin(session: str, request: dict, path: Path) -> tuple[int, str]
             .strip()
             .split("\t")
         )
-        if shown != [session, pane, str(request["supervisor_pid"]), request["generation"]]:
+        if shown[:-1] != [session, pane, str(request["supervisor_pid"])] or (
+            shown[-1] != request["generation"]
+            and _codex_pane_generation(session, pane, shown[2], shown[-1]) != request["generation"]
+        ):
             raise ValueError("pane identity changed")
         script = config.get_xdg_state_home() / "sessions" / f"{session}.sh"
         if _digest(script) != request["script_digest"] or str(Path.cwd().resolve()) != request["cwd"]:
