@@ -86,8 +86,8 @@ class Refusal(Exception):
 
 
 class _UnclassifiedDescendant(Refusal):
-    def __init__(self, program: str):
-        super().__init__("background-work", f"unclassified live descendant: {program!r}")
+    def __init__(self, program: str, pid: int):
+        super().__init__("background-work", f"unclassified live descendant: {program!r} (pid {pid})")
 
 
 def _object(path: Path) -> dict:
@@ -1522,7 +1522,64 @@ def _mcp_commands(cwd: Path) -> list[tuple[str, list[str]]]:
                     if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
                         raise Refusal("background-work", "MCP arguments unreadable")
                     commands.append((server["command"], args))
+    return commands + _plugin_mcp_commands(cwd)
+
+
+def _plugin_mcp_commands(cwd: Path) -> list[tuple[str, list[str]]]:
+    """Servers of enabled plugins; an unreadable entry is no evidence, so it stays refused."""
+    home = Path.home() / ".claude"
+    try:
+        enabled: dict = {}
+        for settings in _settings(cwd):
+            enabled.update(settings.get("enabledPlugins", {}))
+        installed = _object(home / "plugins" / "installed_plugins.json")["plugins"].items()
+    except (Refusal, KeyError, AttributeError, TypeError, ValueError):
+        return []
+    commands = []
+    for name, installs in installed:
+        if enabled.get(name) is not True or not isinstance(installs, list):
+            continue
+        for install in installs:
+            if not isinstance(install, dict) or not isinstance(install.get("installPath"), str):
+                continue
+            if install.get("scope") in ("project", "local") and install.get("projectPath") != str(cwd):
+                continue
+            commands += _plugin_servers(Path(install["installPath"]))
     return commands
+
+
+def _plugin_servers(root: Path) -> list[tuple[str, list[str]]]:
+    commands = []
+    for path in (root / ".mcp.json", root / ".claude-plugin" / "plugin.json"):
+        try:
+            data = _object(path)
+        except Refusal:
+            continue
+        servers = data.get("mcpServers", data if path.name == ".mcp.json" else {})
+        for server in servers.values() if isinstance(servers, dict) else ():
+            if not isinstance(server, dict):
+                continue
+            words = [server.get("command"), *(server.get("args") or [])]
+            if all(isinstance(word, str) for word in words):
+                command, *args = (word.replace("${CLAUDE_PLUGIN_ROOT}", str(root)) for word in words)
+                commands.append((command, args))
+    return commands
+
+
+_SHELL_PROGRAMS = frozenset(
+    {"sh", "bash", "zsh", "dash", "ash", "ksh", "csh", "tcsh", "fish", "pwsh", "powershell", "cmd"}
+)
+
+
+def _mcp_launched(argv: list[str], args: list[str], cwd: Path) -> bool:
+    """A configured launcher handed this program's path and exec'd it in its own place."""
+    if not argv or not Path(argv[0]).is_absolute():
+        return False
+    program = _command_path(argv[0], cwd)
+    if program is None or {Path(argv[0]).stem.lower(), program.stem.lower()} & _SHELL_PROGRAMS:
+        return False
+    values = (arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg for arg in args)
+    return any(Path(value).is_absolute() and _command_path(value, cwd) == program for value in values)
 
 
 def _command_path(command: str, cwd: Path) -> Path | None:
@@ -1814,10 +1871,12 @@ def descendants_gate(pid: int, cwd: Path, session: str | None = None) -> None:
                         if server:
                             runtimes[child_id] = matching
                         if not server:
-                            for command, args in commands:
-                                if (args or born - started <= 60) and _mcp_matches(argv, command, args, cwd):
-                                    server = True
-                                    break
+                            at_start = born - started <= 60
+                            server = any(
+                                ((args or at_start) and _mcp_matches(argv, command, args, cwd))
+                                or (at_start and _mcp_launched(argv, args, cwd))
+                                for command, args in commands
+                            )
                 if session and not server and parent not in allowed:
                     own_watch = False
                     if parent == pid:
@@ -1849,7 +1908,7 @@ def descendants_gate(pid: int, cwd: Path, session: str | None = None) -> None:
                 program = argv[0] if argv else ""
                 if any(char.isspace() for char in program):
                     program = child.exe()
-                raise _UnclassifiedDescendant(Path(program).name or "unknown program")
+                raise _UnclassifiedDescendant(Path(program).name or "unknown program", child.pid)
         for root, matching in runtimes.items():
             _mcp_npx_descendants(helpers.get(root, []), matching, cwd)
     # SystemError: psutil on macOS can raise it reading a descendant's argv (sysctl
