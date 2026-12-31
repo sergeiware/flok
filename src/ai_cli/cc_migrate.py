@@ -38,8 +38,10 @@ Depends only on the standard library so it stays trivially testable.
 """
 
 import json
+import os
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -244,6 +246,18 @@ class MigrationResult:
     warnings: list[str] = field(default_factory=list)
 
 
+def _require_session_stopped(transcript: Path, title: str | None, cwd: str, claude_home: Path | None) -> None:
+    from .session_adopt import live_sessions
+
+    for running in live_sessions(claude_home):
+        unidentified_match = not running.session_id and title and running.name == title and running.cwd == cwd
+        if running.session_id == transcript.stem or unidentified_match:
+            raise ValueError(
+                f"Claude Code session {running.name or transcript.stem} is still running (pid {running.pid}); "
+                "exit it before migrating"
+            )
+
+
 def migrate_session(
     source_root: Path,
     dest_root: Path,
@@ -264,9 +278,11 @@ def migrate_session(
     that physical directory explicitly.
 
     Raises ``ValueError`` on any unsafe condition: no selector, source not
-    found, destination worktree missing, or destination transcript already
-    present (without ``force``). The source file is removed only after the
-    destination has been written and re-parsed line-for-line.
+    found, destination worktree missing, source and destination being one
+    transcript, the session still running, or destination transcript or sidecar
+    already present (without ``force``). The destination is written under a
+    temporary name, re-read line-for-line and then renamed into place; the source
+    is removed only after that.
     """
     if not title and not session_id:
         raise ValueError("select the session to migrate with a title or a session UUID")
@@ -290,8 +306,14 @@ def migrate_session(
 
     dest_dir = cc_project_dir(dest_root, claude_home)
     dest_jsonl = dest_dir / src_jsonl.name
+    if dest_jsonl.exists() and dest_jsonl.samefile(src_jsonl):
+        raise ValueError(f"source and destination are the same transcript: {dest_jsonl}")
     if dest_jsonl.exists() and not force:
         raise ValueError(f"destination transcript {dest_jsonl} already exists (use --force to overwrite)")
+    sidecar_src = source_dir / src_jsonl.stem
+    sidecar_dest = dest_dir / src_jsonl.stem if sidecar_src.is_dir() else None
+    if sidecar_dest is not None and sidecar_dest.exists() and not force:
+        raise ValueError(f"destination sidecar {sidecar_dest} already exists (use --force to merge into it)")
 
     warnings: list[str] = []
     found_title = transcript_title(src_jsonl)
@@ -315,9 +337,6 @@ def migrate_session(
                 rewritten += 1
             out_lines.append(new)
 
-    sidecar_src = source_dir / src_jsonl.stem
-    sidecar_dest = dest_dir / src_jsonl.stem if sidecar_src.is_dir() else None
-
     if dry_run:
         return MigrationResult(
             source_jsonl=src_jsonl,
@@ -330,28 +349,35 @@ def migrate_session(
             warnings=warnings,
         )
 
+    _require_session_stopped(src_jsonl, found_title, src_str, claude_home)
+
     dest_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    dest_jsonl.write_text("".join(out_lines), encoding="utf-8")
     # Preserve the source mtime: resume scans are ordered newest-first, and a
     # migrated three-day-old session should not outrank a genuinely newer one.
     src_stat = src_jsonl.stat()
-    import os
+    handle, temporary = tempfile.mkstemp(dir=dest_dir, prefix=f".{dest_jsonl.name}.", suffix=".tmp")
+    staged = Path(temporary)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            out.write("".join(out_lines))
+            out.flush()
+            os.fsync(out.fileno())
+        os.utime(staged, (src_stat.st_atime, src_stat.st_mtime))
 
-    os.utime(dest_jsonl, (src_stat.st_atime, src_stat.st_mtime))
-
-    # Verify before any destructive step: every destination line must still
-    # parse at least as well as the source did (blank lines excepted).
-    with dest_jsonl.open("r", encoding="utf-8") as fh:
-        dest_count = sum(1 for _ in fh)
-    if dest_count != lines:
-        dest_jsonl.unlink()
-        raise ValueError(f"verification failed: wrote {dest_count} lines, expected {lines} — source left untouched")
+        # Verify before any destructive step: every destination line must still
+        # parse at least as well as the source did (blank lines excepted).
+        with staged.open("r", encoding="utf-8") as fh:
+            dest_count = sum(1 for _ in fh)
+        if dest_count != lines:
+            raise ValueError(f"verification failed: wrote {dest_count} lines, expected {lines} — source left untouched")
+        staged.replace(dest_jsonl)
+    finally:
+        staged.unlink(missing_ok=True)
 
     if sidecar_dest is not None:
-        if keep_source:
-            shutil.copytree(sidecar_src, sidecar_dest, dirs_exist_ok=force)
-        else:
-            shutil.move(str(sidecar_src), str(sidecar_dest))
+        shutil.copytree(sidecar_src, sidecar_dest, dirs_exist_ok=force)
+        if not keep_source:
+            shutil.rmtree(sidecar_src)
 
     moved = not keep_source
     if moved:

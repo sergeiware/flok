@@ -9,9 +9,12 @@ resume to find it.
 """
 
 import json
+import os
+import shutil
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
 from ai_cli.cc_migrate import (
     _rewrite_line,
@@ -20,6 +23,7 @@ from ai_cli.cc_migrate import (
     migrate_session,
     transcript_title,
 )
+from ai_cli.main import _cli_group
 
 
 def _record(**kw):
@@ -275,3 +279,73 @@ def test_migrate_given_title_mismatch_when_dest_name_differs_then_warns(roots):
     other.mkdir(parents=True)
     result = migrate_session(roots["repo"], other, title="myproject-2", claude_home=roots["home"])
     assert any("myproject-7" in w for w in result.warnings)
+
+
+def _source_transcript(roots):
+    return roots["src_dir"] / f"{roots['uuid']}.jsonl"
+
+
+def _mark_live(home, **record):
+    (home / "sessions").mkdir(parents=True, exist_ok=True)
+    (home / "sessions" / f"{os.getpid()}.json").write_text(json.dumps({"pid": os.getpid(), **record}))
+
+
+def test_migrate_given_same_source_and_destination_when_forced_then_refused_and_transcript_kept(roots):
+    before = _source_transcript(roots).read_bytes()
+    with pytest.raises(ValueError, match="same transcript"):
+        migrate_session(roots["repo"], roots["repo"], title="myproject-2", force=True, claude_home=roots["home"])
+    assert _source_transcript(roots).read_bytes() == before
+
+
+@pytest.mark.parametrize("identified_by", ["session_id", "name_and_cwd"])
+def test_migrate_given_running_session_when_migrated_then_refused_and_nothing_written(roots, identified_by):
+    if identified_by == "session_id":
+        _mark_live(roots["home"], sessionId=roots["uuid"], name="renamed", cwd=str(roots["repo"]))
+    else:
+        _mark_live(roots["home"], name="myproject-2", cwd=str(roots["repo"].resolve()))
+    with pytest.raises(ValueError, match="still running"):
+        migrate_session(roots["repo"], roots["worktree"], title="myproject-2", claude_home=roots["home"])
+    assert _source_transcript(roots).is_file()
+    assert not cc_project_dir(roots["worktree"], roots["home"]).exists()
+
+
+def test_migrate_command_given_running_session_when_invoked_then_exits_nonzero(roots, tmp_path, monkeypatch):
+    user_home = tmp_path / "user"
+    user_home.mkdir()
+    shutil.copytree(roots["home"], user_home / ".claude")
+    _mark_live(user_home / ".claude", sessionId=roots["uuid"], cwd=str(roots["repo"]))
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("USERPROFILE", str(user_home))
+    result = CliRunner().invoke(
+        _cli_group,
+        ["migrate-transcript", str(roots["worktree"]), "-s", str(roots["repo"]), "-u", roots["uuid"]],
+    )
+    assert result.exit_code == 1
+    assert "still running" in result.output
+
+
+def test_migrate_given_interrupted_copy_when_forced_then_previous_destination_is_intact(roots, monkeypatch):
+    dest_dir = cc_project_dir(roots["worktree"], roots["home"])
+    dest_dir.mkdir(parents=True)
+    occupied = dest_dir / f"{roots['uuid']}.jsonl"
+    occupied.write_text("occupied\n")
+
+    def interrupt(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "utime", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        migrate_session(roots["repo"], roots["worktree"], title="myproject-2", force=True, claude_home=roots["home"])
+    assert occupied.read_text() == "occupied\n"
+    assert list(dest_dir.iterdir()) == [occupied]
+    assert _source_transcript(roots).is_file()
+
+
+def test_migrate_given_existing_destination_sidecar_when_forced_then_merged_not_nested(roots):
+    dest_dir = cc_project_dir(roots["worktree"], roots["home"])
+    (dest_dir / roots["uuid"] / "tool-results").mkdir(parents=True)
+    (dest_dir / f"{roots['uuid']}.jsonl").write_text("occupied\n")
+    migrate_session(roots["repo"], roots["worktree"], title="myproject-2", force=True, claude_home=roots["home"])
+    assert (dest_dir / roots["uuid"] / "tool-results" / "r1.json").is_file()
+    assert not (dest_dir / roots["uuid"] / roots["uuid"]).exists()
+    assert not (roots["src_dir"] / roots["uuid"]).exists()
