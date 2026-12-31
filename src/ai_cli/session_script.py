@@ -1078,6 +1078,9 @@ def get_engine_script(
       # starts then fails and the supervisor exits. A leading letter keeps it an argument.
       # Bracketed because it runs only at supervisor start: a supervisor already running
       # without it still certifies for an in-place restart, which replaces only the child.
+      if ! $_ai_probe && [[ -n "${{AI_CLI_RUN_GENERATION:-}}" ]]; then
+        generation_token="$AI_CLI_RUN_GENERATION"
+      fi
       if [[ "$generation_token" == -* ]]; then
         gen_id="g$generation_token"
     generation_token="$gen_id"

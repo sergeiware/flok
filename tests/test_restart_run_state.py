@@ -58,6 +58,18 @@ def test_given_pre_feature_program_when_ac_i_1_compared_then_lifecycle_insertion
     assert "(( _promotion_status == 2 )) && break" in current
 
 
+def test_given_supervisor_before_generation_binding_when_compared_then_it_is_compatible(programs):
+    _, current = programs
+    added = (
+        '      if ! $_ai_probe && [[ -n "${AI_CLI_RUN_GENERATION:-}" ]]; then\n'
+        '        generation_token="$AI_CLI_RUN_GENERATION"\n'
+        "      fi\n"
+    )
+    previous = current.replace(added, "", 1)
+    assert previous != current
+    assert session_restart._compatible(previous, current)
+
+
 def test_given_supervisor_with_retired_command_metadata_when_compared_then_only_the_field_is_ignored(programs):
     _, current = programs
     metadata_line = next(line for line in current.splitlines() if "printf '%s'" in line and "session-meta-" in line)
