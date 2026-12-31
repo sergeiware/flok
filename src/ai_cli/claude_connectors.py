@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 ENV_VAR = "ENABLE_CLAUDEAI_MCP_SERVERS"
+OVERRIDE_VAR = "AI_CLI_CLAUDE_CONNECTORS"
 DEFAULT_CONFIG_PATH = Path.home() / "projects" / "ai-harness" / "config" / "claude-connectors.toml"
 
 
@@ -57,19 +58,23 @@ def resolve_connector_env_value(
     *,
     existing_env: dict[str, str] | None = None,
     config_path: Path = DEFAULT_CONFIG_PATH,
-) -> str:
+) -> str | None:
+    """``"true"`` or ``"false"`` from the override or the policy; None leaves Claude Code's own setting.
+
+    ``ENV_VAR`` itself is never read: a launcher exports it, so the sessions it starts
+    would inherit its answer instead of their own.
+    """
     env_source = os.environ if existing_env is None else existing_env
-    explicit = env_source.get(ENV_VAR)
-    if explicit is not None and explicit.strip():
-        return explicit.strip().lower()
+    override = env_source.get(OVERRIDE_VAR, "").strip().lower()
+    if override in ("true", "false"):
+        return override
     policy = _load_policy(config_path)
-    if not policy:
-        return "false"
     repo_name = repo_name_from_path(target_path)
     allow = policy.get("allow")
     if isinstance(allow, dict) and _matches_allowlist(session_name, repo_name, allow):
         return "true"
-    return "true" if bool(policy.get("default_enabled", False)) else "false"
+    default = policy.get("default_enabled")
+    return str(default).lower() if isinstance(default, bool) else None
 
 
 def resolve_disallowed_tools(
