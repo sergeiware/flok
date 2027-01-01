@@ -121,6 +121,15 @@ def test_regenerating_a_running_probes_script_keeps_its_launcher(host):
     session = _start(host, probe=True, launcher=recorded)
     legacy = _start(host, probe=True)
 
-    assert probe_reaper.recorded_launcher(host[1], session) == recorded
-    assert probe_reaper.recorded_launcher(host[1], legacy) is None
-    assert probe_reaper.recorded_launcher(host[1], "cx-probe-not-running") == probe_reaper.launcher_identity()
+    assert probe_reaper.launcher_record(host[1], session) == {"launcher": recorded}
+    assert probe_reaper.launcher_record(host[1], legacy) == {}
+    assert probe_reaper.launcher_record(host[1], "cx-probe-new") == {"launcher": probe_reaper.launcher_identity()}
+
+
+def test_a_new_probe_whose_launcher_cannot_be_told_is_kept_while_it_starts(host):
+    session = _start(host, probe=True, launcher=None)
+    _codex(host, session, thread_id=None)
+
+    run_cli(["ai", "session-reaper", "probes"])
+
+    assert session in _running(host)

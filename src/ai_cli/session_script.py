@@ -511,6 +511,7 @@ def get_engine_script(
     launch_log_path: str | None = None,
     probe: bool = False,
     probe_repo: Path | None = None,
+    launcher_record: dict | None = None,
     restart_model: str = "",
     disallowed_tools: list[str] | None = None,
 ) -> str:
@@ -757,9 +758,9 @@ def get_engine_script(
     }
     if probe:
         _meta_dict["probe"] = True
-        launcher = probe_reaper.recorded_launcher(_config.get_xdg_state_home(), session)
-        if launcher is not None:
-            _meta_dict["launcher"] = launcher
+        if launcher_record is None:
+            launcher_record = probe_reaper.launcher_record(_config.get_xdg_state_home(), session)
+        _meta_dict.update(launcher_record)
         if probe_repo is not None:
             _meta_dict["probe_repo"] = str(probe_repo)
     if engine == "g":

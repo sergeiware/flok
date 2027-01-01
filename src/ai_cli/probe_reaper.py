@@ -47,17 +47,23 @@ def launcher_identity() -> dict[str, float] | None:
                 if _AGENT_PROCESSES & _process_words(parent):
                     return {"pid": parent.pid, "started": parent.create_time()}
         leader = psutil.Process(os.getsid(0))
+        if leader.pid == os.getpid():
+            return None
         return {"pid": leader.pid, "started": leader.create_time()}
     except (psutil.Error, OSError, SystemError):
         return None
 
 
-def recorded_launcher(state_home: Path, session: str) -> dict[str, float] | None:
-    """A script regenerated for a running probe keeps its launcher; a new launch records one."""
+def launcher_record(state_home: Path, session: str) -> dict:
+    """The launcher entry of a probe's metadata.
+
+    A script regenerated for a running probe keeps what that probe has, including
+    no entry at all. A new launch always has one, None when it cannot be told.
+    """
     meta = _read(state_home / f"session-meta-{session}.json")
     if meta is not None and _is_running(session):
-        return meta.get("launcher")
-    return launcher_identity()
+        return {"launcher": meta["launcher"]} if "launcher" in meta else {}
+    return {"launcher": launcher_identity()}
 
 
 def _is_running(session: str) -> bool:
@@ -96,7 +102,7 @@ def _launcher_gone(launcher: object) -> bool:
 def _judge(state_home: Path, session: str, meta: dict, attached: bool) -> tuple[bool, str]:
     if attached:
         return False, "a terminal is attached"
-    if meta.get("launcher") is not None:
+    if "launcher" in meta:
         if _launcher_gone(meta["launcher"]):
             return True, "its launcher is gone"
         return False, "its launcher is still running or unknown"
@@ -167,22 +173,25 @@ def end(probe: Probe, retire: Callable[[Path, str], object]) -> str:
     """Ask one abandoned probe's supervisor to exit, then retire its worktree if that is safe."""
     if not _still_detached(probe):
         return "kept: it changed or a terminal attached first"
-    processes = _pane_processes(probe.session_id)
-    for pid in _tmux(["list-panes", "-s", "-t", probe.session_id, "-F", "#{pane_pid}"]).split():
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(int(pid), signal.SIGTERM)
+    processes = []
+    with contextlib.suppress(RuntimeError):
+        processes = _pane_processes(probe.session_id)
+        for pid in _tmux(["list-panes", "-s", "-t", probe.session_id, "-F", "#{pane_pid}"]).split():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid), signal.SIGTERM)
     psutil.wait_procs(processes, timeout=_EXIT_WAIT_SECONDS)
     if _still_detached(probe):
-        _tmux(
-            [
-                "if-shell",
-                "-F",
-                "-t",
-                probe.session_id,
-                f"#{{&&:#{{==:#{{session_attached}},0}},#{{==:#{{session_name}},{probe.session}}}}}",
-                f"kill-session -t '{probe.session_id}'",
-            ]
-        )
+        with contextlib.suppress(RuntimeError):
+            _tmux(
+                [
+                    "if-shell",
+                    "-F",
+                    "-t",
+                    probe.session_id,
+                    f"#{{&&:#{{==:#{{session_attached}},0}},#{{==:#{{session_name}},{probe.session}}}}}",
+                    f"kill-session -t '{probe.session_id}'",
+                ]
+            )
         psutil.wait_procs(processes, timeout=_EXIT_WAIT_SECONDS)
     if _listed(probe.session_id, probe.session) is not None:
         return "kept: a terminal attached first"
