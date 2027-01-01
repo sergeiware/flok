@@ -405,6 +405,10 @@ modules = ["nats"]
 package = "markdown-it-py"
 modules = ["markdown_it"]
 
+[[import_names]]
+package = "backports-zstd"
+modules = ["backports.zstd"]
+
 [[lock_packages]]
 package = "ruff"
 tests = ["tests/test_ruff_pin_integrity.py", "tests/test_check_ruff_version_sync.py"]

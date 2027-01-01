@@ -366,7 +366,10 @@ def _session_options(func):
         "--new-session-override",
         default="",
         metavar="REASON",
-        help=("Start a new session although a reusable one exists for this repo; REASON says why and is recorded"),
+        help=(
+            "Start a new session although one can be resumed for this repo. A person gives a REASON; "
+            "an AI session gives the task that quotes the owner asking for a new one"
+        ),
     )(func)
     func = click.option(
         "-l",

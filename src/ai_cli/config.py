@@ -1761,8 +1761,13 @@ active = ["running", "relaunched"]
 inactive = ["stale", "exited", "stopped", "unknown"]
 
 [sessions_reuse]
-## A launch with a new name is refused while a stopped session for the same client and
-## repo can be resumed; -O/--new-session-override "REASON" starts one anyway. A peer
+## A launch with a new name is refused while a session for the same client and repo can
+## be resumed. A person starts one anyway with -O/--new-session-override "REASON". An AI
+## session cannot: its -O names a task, and approval_command, run with
+## `--task TASK`, must exit 0 to show the owner asked for a NEW session.
+## Empty refuses every AI session. A task allows one new session.
+# approval_command = []
+## A peer
 ## machine is asked over SSH with this command: exit 2 means it is too busy, and its
 ## sessions then do not block a launch here. Empty only checks that the peer answers.
 # busy_command = ""

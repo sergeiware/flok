@@ -21,6 +21,7 @@ from unittest.mock import patch
 import pytest
 from conftest import make_subprocess_result, run_cli
 from name_fleet import REPO, build_fleet, git
+from recorded_conversation import record_claude, record_codex
 from test_cli import tmux_available  # noqa: F401
 
 from ai_cli import name_registry as reg
@@ -197,6 +198,7 @@ def test_given_ai_c_run_inside_an_agent_session_when_it_hands_off_then_no_parent
 def test_given_a_stopped_legacy_index_session_when_resumed_by_title_then_it_relaunches_that_title(env, title):
     """A session named before the first-name registry holds no row: its worktree is the evidence."""
     env.worktree(title)
+    record_claude(env.repo, title)
     before = env.fleet.rows()
 
     code, _out, err = run_cli([*LOCAL, title, "-r"])
@@ -209,6 +211,7 @@ def test_given_a_stopped_legacy_index_session_when_resumed_by_title_then_it_rela
 def test_given_a_stopped_first_name_session_when_resumed_by_its_name_then_it_relaunches_its_title(env):
     env.reserve("ada", f"{STEM}-review-ada")
     env.worktree(f"{STEM}-review-ada")
+    record_claude(env.repo, f"{STEM}-review-ada")
     before = env.fleet.rows()
 
     code, _out, err = run_cli([*LOCAL, "ada", "-r"])
@@ -218,7 +221,11 @@ def test_given_a_stopped_first_name_session_when_resumed_by_its_name_then_it_rel
     assert _new_rows(env, before) == {}
 
 
-def test_given_a_stopped_codex_session_when_resumed_by_title_then_it_relaunches_that_title(env, monkeypatch):
+def test_given_a_stopped_codex_session_when_resumed_by_title_then_it_relaunches_that_title(env, monkeypatch, tmp_path):
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    record_codex(codex_home, f"{STEM}-2")
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: f"/usr/bin/{name}")
     title = f"{STEM}-2"
     env.worktree(title)
@@ -244,6 +251,7 @@ def test_given_a_stopped_codex_session_when_resumed_with_event_completion_then_l
 
 def test_given_a_stopped_legacy_session_when_the_remote_side_resumes_its_full_name_then_it_relaunches_it(env):
     env.worktree(f"{STEM}-review-1")
+    record_claude(env.repo, f"{STEM}-review-1")
 
     code, _out, err = run_cli([*REMOTE_SIDE, "--resume", f"c-r-{STEM}-review-1"])
 
@@ -463,6 +471,7 @@ def test_given_a_recorded_session_when_resumed_from_an_unregistered_folder_then_
         recorded = env.repo / ".worktrees" / title
         git(env.repo, "worktree", "add", "-q", "-b", f"wt-{title}", str(recorded))
     register_canonical_worktree(recorded, engine="c", session_name=title)
+    record_claude(env.repo, title)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)

@@ -10,6 +10,7 @@ import pytest
 from conftest import run_cli, snapshot_tree
 from name_fleet import HOST, HOST_ALIAS, REPO, STEM, build_fleet, clone, git
 from process_ownership import reap, spawn_owned_sleeper
+from recorded_conversation import record_claude
 
 from ai_cli import launch_lock, name_registry, session_registry, session_run_state
 from ai_cli.config import get_xdg_state_home
@@ -120,6 +121,7 @@ def test_given_pi_or_a_fresh_heartbeat_when_retired_then_the_identity_is_left_in
 
 @pytest.mark.parametrize("session", [("claude-code", "c")], indirect=True)
 def test_given_a_retired_identity_when_reconciled_and_reused_then_the_reservation_still_wins(session):
+    record_claude(session.repo, TITLE)
     code, out, err = _retire()
     assert code == 0, out + err
     code, out, err = run_cli(["ai", "reconcile-names", "-t", TITLE], config=CONFIG)
@@ -174,6 +176,7 @@ def test_given_cleanup_write_failure_when_reboot_is_previewed_then_relaunch_is_v
 
 @pytest.mark.parametrize("session", [("claude-code", "c")], indirect=True)
 def test_given_a_failed_final_name_write_when_retried_then_the_existing_hold_protects_the_title(session, monkeypatch):
+    record_claude(session.repo, TITLE)
     original = SqliteRegistry.connect
 
     def connect(registry):
@@ -346,6 +349,7 @@ def test_given_a_retired_identity_when_restoration_is_previewed_then_nothing_is_
 
 @pytest.mark.parametrize("session", [("claude-code", "c")], indirect=True)
 def test_given_an_interrupted_retirement_when_restored_then_a_named_launch_can_continue(session, monkeypatch):
+    record_claude(session.repo, TITLE)
     before = session.fleet.rows()[TOKEN]
     name_registry.mark_identity_retirement(session.fleet.registry, TOKEN, before, name_registry.RETIRING)
     launch = ["ai", "c", "-p", REPO, "--bare", "-r", TITLE]

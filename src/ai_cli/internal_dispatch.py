@@ -458,6 +458,9 @@ def _dispatch_internal(argv: list[str]) -> None:
         try:
             matched, _restored = _claude_resume._pick_with_archive_restore(_claude_resume._cc_project_dir(cwd), pick)
         except _transcript_restore.TranscriptRestoreError as exc:
+            from .session_launch.reuse_gate import record_resume
+
+            record_resume("c", title, str(exc))
             _out.error(Tag.INTERNAL, "resume", str(exc))
             sys.exit(_RESTORE_FAILED_STATUS)
         except _claude_resume._ClaudeRestartTranscriptError as exc:
