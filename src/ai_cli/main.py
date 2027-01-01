@@ -343,7 +343,20 @@ def _do_reconnect(requested: "list[int] | None", config: dict) -> None:
     sys.exit(0)
 
 
+def _live_t3_threads() -> tuple[dict, dict[str, dict]]:
+    from . import t3
+
+    cfg = _config.load_config()
+    threads, notes = t3.discover(cfg)
+    for note in notes:
+        _out.warning(Tag.SESSIONS, "list", note)
+    return cfg, {row["threadId"]: row for row in threads if not row.get("settledAt")}
+
+
 def _do_ls(show_all: bool) -> None:
+    from . import t3
+
+    cfg, t3_threads = _live_t3_threads()
     sockets = tmux_binary.discover_sockets()
     any_server_ok = False
     first_error: tuple[str, int, object] | None = None
@@ -385,7 +398,7 @@ def _do_ls(show_all: bool) -> None:
             session_sockets.setdefault(name, []).append(sock)
             if name not in sessions_by_name or activity > sessions_by_name[name]:
                 sessions_by_name[name] = activity
-    if not any_server_ok:
+    if not any_server_ok and (first_error is not None or not t3_threads):
         if first_error is not None:
             err_bin, err_code, err_stderr = first_error
             detail = tmux_binary.stderr_text(err_stderr) or f"exit status {err_code}"
@@ -404,7 +417,7 @@ def _do_ls(show_all: bool) -> None:
     now = int(time.time())
     sessions = list(sessions_by_name.items())
 
-    if not sessions:
+    if not sessions and not t3_threads:
         msg = (
             "No tmux sessions found." if show_all else "No ai-cli sessions found. Use --all to show all tmux sessions."
         )
@@ -466,6 +479,11 @@ def _do_ls(show_all: bool) -> None:
             f"{name}\t{_project_from_session(name)}{_client_tag(name)}\t{_human_age(activity)}"
             for name, activity in sessions
         ]
+        t3_lines = {
+            f"{row['title']}\t{Path(row['project']).name} [T3]\t{identifier}": row
+            for identifier, row in t3_threads.items()
+        }
+        lines += t3_lines
         result = subprocess.run(
             [
                 fzf,
@@ -482,6 +500,9 @@ def _do_ls(show_all: bool) -> None:
             check=False,
         )
         if result.returncode != 0 or not result.stdout.strip():
+            sys.exit(0)
+        if chosen := t3_lines.get(result.stdout.strip()):
+            _out.emit(Tag.SESSIONS, "list", t3.describe(chosen, cfg))
             sys.exit(0)
         selected = result.stdout.strip().split("\t")[0]
         matched = session_sockets.get(selected, [tmux_binary.DEFAULT_SOCKET])
@@ -510,6 +531,9 @@ def _do_ls(show_all: bool) -> None:
             _out.emit(
                 Tag.SESSIONS, "list", f"  {i}. {name}{project_label}{_client_tag(name)}  {_human_age(activity)} ago"
             )
+        for i, row in enumerate(t3_threads.values(), len(sessions) + 1):
+            reach = t3.session_link(row["title"], cfg) or f't3 thread send {row["threadId"]} "text"'
+            _out.emit(Tag.SESSIONS, "list", f"  {i}. {row['title']}  ({Path(row['project']).name}) [T3]  {reach}")
         _out.emit(Tag.SESSIONS, "list", "\nTo attach: ai attach <name>")
         _out.emit(Tag.SESSIONS, "list", "Install fzf for an interactive picker.", err=True)
         sys.exit(0)

@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 
 import pytest
 from click.testing import CliRunner
@@ -90,8 +91,6 @@ def test_given_t3_launch_when_looking_up_then_frontend_evidence_owns_result(worl
     if case == "missing":
         world.cfg["codex"].pop("frontend")
         world.cfg["claude"].pop("frontend")
-        import shutil
-
         which = shutil.which
         monkeypatch.setattr(shutil, "which", lambda name: None if name == "t3" else which(name))
     args = ["locate-session", FIRST_NAME, "-j"] if command == "locate" else ["sessions", "list"]
@@ -108,7 +107,7 @@ def test_given_t3_launch_when_looking_up_then_frontend_evidence_owns_result(worl
         assert "T3" in result.output
         assert "Codex" not in result.output
         assert "t3 thread send thread-1" in result.output or case in ("unreadable", "timeout", "missing")
-        assert worktree in result.output or case in ("unreadable", "timeout", "missing")
+        assert worktree in result.output or case in ("settled", "unreadable", "timeout", "missing")
         return
     data = json.loads(result.stdout)
     row = data["local"] if command == "locate" else data[0]
@@ -124,7 +123,7 @@ def test_given_t3_launch_when_looking_up_then_frontend_evidence_owns_result(worl
     if case in ("unreadable", "timeout", "missing"):
         assert "T3 cannot be read" in result.output
     else:
-        assert row["worktree"] == worktree
+        assert row["worktree"] == (None if case == "settled" else worktree)
         reach = data["reach"] if command == "locate" else row
         assert reach["send"] == 't3 thread send thread-1 "text"'
         assert "thread-1" in result.stdout
@@ -245,3 +244,26 @@ def test_given_saved_t3_launch_when_executing_cli_then_terminal_output_uses_one_
     assert "T3" in result.stdout and "Codex" not in result.stdout
     assert 't3 thread send thread-1 "text"' in result.stdout
     assert "gone" not in result.stdout and "transcript" not in result.stdout
+
+
+def test_given_unreadable_thread_folder_when_locating_then_folder_is_unknown_not_the_project(world, monkeypatch):
+    assert launch("cx", "task", "--model", "test-model").exit_code == 0
+    monkeypatch.setenv("TEST_T3_MODE", "folder-unreadable")
+    result = CliRunner().invoke(_cli_group, ["locate-session", FIRST_NAME, "-j"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["local"]["worktree"] is None
+    assert "folder is unknown" in result.output
+
+
+@pytest.mark.parametrize("tmux", ["running", "no-server"])
+def test_given_live_t3_thread_when_listing_sessions_then_ls_shows_its_send_line(world, monkeypatch, tmux):
+    assert launch("cx", "task", "--model", "test-model").exit_code == 0
+    title = json.loads((world.bin / "threads.json").read_text())[0]["title"]
+    monkeypatch.setattr("ai_cli.tmux_binary.discover_sockets", lambda: ["default"] if tmux == "running" else [])
+    monkeypatch.setattr("ai_cli.tmux_binary.argv_for_socket", lambda *args: ["true"])
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name: None if name == "fzf" else real_which(name))
+    result = CliRunner().invoke(_cli_group, ["ls"])
+    assert result.exit_code == 0, result.output + repr(result.exception)
+    assert title in result.output and "[T3]" in result.output
+    assert 't3 thread send thread-1 "text"' in result.output

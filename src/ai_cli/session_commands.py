@@ -959,7 +959,7 @@ def collect_session_rows(
             host=local,
             name=thread["name"],
             status=thread["run_state"],
-            cause=f"T3 thread {thread.get('threadId') or 'unknown'}; {thread['worktree']}; {thread['send']}",
+            cause=f"T3 thread {thread.get('threadId') or 'unknown'}; {thread['worktree'] or 'folder unknown'}; {thread['send']}",
             changed=str(thread.get("updatedAt") or ""),
             relaunch="never",
             client_id="t3",
