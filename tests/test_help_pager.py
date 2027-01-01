@@ -13,7 +13,7 @@ import pytest
 from click.testing import CliRunner
 
 from ai_cli import main
-from ai_cli.cli_help import PagedHelp
+from ai_cli.cli_help import PagedHelp, PagedHelpCommand
 
 
 @pytest.fixture
@@ -68,3 +68,11 @@ def test_given_the_command_tree_when_walked_then_every_command_pages_its_help():
 
     assert isinstance(main._cli_group, PagedHelp)
     assert unpaged == []
+
+
+def test_given_a_command_first_read_without_the_root_settings_when_help_is_asked_then_h_still_works():
+    command = PagedHelpCommand("probe")
+
+    command.get_help_option(click.Context(command))
+
+    assert CliRunner().invoke(command, ["-h"], help_option_names=["-h", "--help"]).exit_code == 0

@@ -1534,6 +1534,7 @@ Arguments:
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-s` | `--stopped-only` |  | Refuse instead of stopping anything when a session still runs under the name. |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai retire-session

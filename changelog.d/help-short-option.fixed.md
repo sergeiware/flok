@@ -1,0 +1,1 @@
+- A command whose help was first read without the root settings no longer loses `-h` for the rest of the process.
