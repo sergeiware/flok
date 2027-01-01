@@ -1,7 +1,6 @@
 # yaml-language-server: $schema=https://docs.mergify.com/mergify-configuration-schema.json
 
 merge_queue:
-  mode: serial
   max_parallel_checks: 2
   reset_on_external_merge: always
   status_comments: none
