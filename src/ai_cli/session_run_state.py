@@ -545,12 +545,38 @@ def _codex_resumed_thread(command: list[str] | None) -> str:
     if Path(command[0]).name not in ("codex", "codex.exe") or "resume" not in command:
         return ""
     args = iter(command[command.index("resume") + 1 :])
-    value_options = {"--remote", "-m", "--model", "-c", "--config", "-s", "--sandbox", "-a", "--ask-for-approval"}
-    flags = {"--no-daemon", "--dangerously-bypass-approvals-and-sandbox"}
+    value_options = {
+        "--remote",
+        "--remote-auth-token-env",
+        "-m",
+        "--model",
+        "-c",
+        "--config",
+        "-s",
+        "--sandbox",
+        "-a",
+        "--ask-for-approval",
+        "-p",
+        "--profile",
+        "-C",
+        "--cd",
+        "--add-dir",
+        "--enable",
+        "--disable",
+    }
+    flags = {
+        "--no-daemon",
+        "--no-alt-screen",
+        "--search",
+        "--strict-config",
+        "--approve-for-me",
+        "--dangerously-bypass-approvals-and-sandbox",
+    }
     positional = []
     for arg in args:
-        if arg in value_options:
-            if next(args, None) is None:
+        option, equals, value = arg.partition("=")
+        if option in value_options:
+            if not (value if equals else next(args, None)):
                 return ""
         elif arg in flags:
             continue
