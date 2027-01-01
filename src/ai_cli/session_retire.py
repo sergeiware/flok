@@ -678,7 +678,7 @@ def _identity_supervisor_alive(row: dict) -> bool:
     )
 
 
-def _stop_identity(name: str, host: str, records: list[dict]) -> list[dict]:
+def _stop_identity(name: str, host: str, records: list[dict], *, stopped_only: bool = False) -> list[dict]:
     from . import session_exit
     from .session_adopt import live_sessions
 
@@ -694,6 +694,8 @@ def _stop_identity(name: str, host: str, records: list[dict]) -> list[dict]:
         pending = bool(teardown and not teardown.get("complete"))
         if key not in live_tmux and alive is False and not (live_claude and key.startswith("c-")) and not pending:
             continue
+        if stopped_only:
+            raise RetireError(f"{key} is running; only a stopped name was asked to retire")
         resolved, targets, self_exit = session_exit.resolve_exit(key)
         if self_exit:
             raise RetireError(f"run `ai retire-identity {name}` from outside the session")
@@ -752,7 +754,7 @@ def _lock_identity_launches(variants: list[str], cfg: dict) -> None:
 
 
 @launch_lock.released_on_return
-def retire_identity(name: str, report: Callable[[str], None]) -> bool:
+def retire_identity(name: str, report: Callable[[str], None], *, stopped_only: bool = False) -> bool:
     """Retire a registered session identity. Return False if it was already retired."""
     from . import name_commands
 
@@ -791,7 +793,7 @@ def retire_identity(name: str, report: Callable[[str], None]) -> bool:
     records = [row for row in doc["sessions"] if row.get("kind") == "local" and _names_old_session(row, variants)]
     if any(not here.matches(row.get("owning_host", host)) for row in records):
         raise RetireError(f"{name} has a run-state record owned by another host")
-    expected = _stop_identity(name, host, records)
+    expected = _stop_identity(name, host, records, stopped_only=stopped_only)
     report("stop: session stopped and automatic relaunch disabled")
 
     _check_identity_heartbeats(name, state_dir, cfg)
