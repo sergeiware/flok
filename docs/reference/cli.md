@@ -89,6 +89,7 @@ then every `ai internal` action. For walk-throughs and configuration, see the
 | [`ai rollback-names`](#ai-rollback-names) | Session names: copy every hold and rename the fleet's Dolt database has and the frozen old tree lacks back onto the old tree in one commit, with Dolt writes off, restoring its schema-1 policy once the policy file names the git tree again; refuses, writing nothing, if one cannot be kept there |
 | [`ai seed-name-verdicts`](#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](#ai-session-reaper) | Independently managed stale-session reaper |
+| [`ai session-reaper probes`](#ai-session-reaper-probes) | End the probe sessions nobody is left to use |
 | [`ai session-reaper run`](#ai-session-reaper-run) |  |
 | [`ai session-reaper start`](#ai-session-reaper-start) | Register the stale-session reaper with Circus |
 | [`ai session-reaper status`](#ai-session-reaper-status) | Show stale-session reaper status |
@@ -1595,6 +1596,19 @@ Independently managed stale-session reaper
 
 | Short | Long | Value | Description |
 |---|---|---|---|
+| `-h` | `--help` |  | Show this message and exit. |
+
+## ai session-reaper probes
+
+```text
+ai session-reaper probes [OPTIONS]
+```
+
+End the probe sessions nobody is left to use
+
+| Short | Long | Value | Description |
+|---|---|---|---|
+| `-n` | `--dry-run` |  | List every running probe and why it would be ended or kept |
 | `-h` | `--help` |  | Show this message and exit. |
 
 ## ai session-reaper run

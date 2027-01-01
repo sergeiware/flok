@@ -482,6 +482,9 @@ mode = "observe"
 ## A heartbeat must be older than this same-boot monotonic interval before it can
 ## corroborate an ended pane-leader snapshot.
 stale_after_seconds = 600
+## End a -t/--probe session once no terminal is attached and the process that
+## launched it is gone, whatever the mode above says.
+end_abandoned_probes = true
 
 [remote]
 ## Default alias for remote AI sessions. Each machine lives under
