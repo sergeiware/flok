@@ -2224,7 +2224,9 @@ def render_title():
 )
 @click.argument("name")
 @click.option(
+    "-s",
     "--stopped-only",
+    "stopped_only",
     is_flag=True,
     help="Refuse instead of stopping anything when a session still runs under the name.",
 )
