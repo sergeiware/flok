@@ -400,3 +400,27 @@ def test_given_the_cli_when_help_is_requested_then_unretire_identity_is_listed()
     assert code == 0 and "unretire-identity" in out, out + err
     code, out, err = run_cli(["ai", "unretire-identity", "--help"])
     assert code == 0 and "-d, --dry-run" in out, out + err
+
+
+@pytest.mark.parametrize("session", [("codex", "cx")], indirect=True)
+def test_given_a_running_session_when_only_a_stopped_name_may_retire_then_nothing_is_stopped(session, monkeypatch):
+    monkeypatch.setattr("ai_cli.session_reconcile._process_alive", lambda _record: True)
+    before = session.fleet.rows()
+    records = session_registry.load_registry()["sessions"]
+
+    code, out, err = run_cli(["ai", "retire-identity", TITLE, "--stopped-only"], config=CONFIG)
+
+    assert code == 1, out + err
+    assert "is running" in err
+    assert session.fleet.rows() == before
+    assert session_registry.load_registry()["sessions"] == records
+    assert heartbeat_path(session.state, session.name, "old").is_file()
+
+
+@pytest.mark.parametrize("session", [("codex", "cx")], indirect=True)
+def test_given_a_stopped_session_when_only_a_stopped_name_may_retire_then_it_is_retired(session):
+    code, out, err = run_cli(["ai", "retire-identity", TITLE, "--stopped-only"], config=CONFIG)
+
+    assert code == 0, out + err
+    assert out.splitlines()[-1] == f"retired: {TITLE}"
+    assert session_registry.load_registry()["sessions"] == []

@@ -4,6 +4,10 @@ All notable changes to `flok` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `ai retire-identity --stopped-only` refuses instead of stopping anything when a session still runs under the name.
+
 ## [0.12.0] - 2026-12-31
 
 ### Added

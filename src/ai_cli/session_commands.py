@@ -2223,13 +2223,22 @@ def render_title():
     ),
 )
 @click.argument("name")
-def retire_identity_command(name):
+@click.option(
+    "-s",
+    "--stopped-only",
+    "stopped_only",
+    is_flag=True,
+    help="Refuse instead of stopping anything when a session still runs under the name.",
+)
+def retire_identity_command(name, stopped_only):
     import psutil
 
     from .session_retire import RetireError, retire_identity
 
     try:
-        retired = retire_identity(name, lambda line: output.emit(output.Tag.RETIRE, "retire", line))
+        retired = retire_identity(
+            name, lambda line: output.emit(output.Tag.RETIRE, "retire", line), stopped_only=stopped_only
+        )
     except (RetireError, OSError, RuntimeError, ValueError, psutil.Error, portalocker.exceptions.LockException) as exc:
         raise click.ClickException(str(exc)) from exc
     output.raw(Untagged.RETIRE_IDENTITY, f"{'retired' if retired else 'already retired'}: {name}")

@@ -109,6 +109,11 @@ def _show_help(ctx: click.Context, _param: click.Parameter, value: bool) -> None
 class PagedHelp:
     """A command whose ``-h``/``--help`` goes through :func:`_show_help`."""
 
+    def get_help_option_names(self, ctx: click.Context) -> list[str]:
+        """``-h`` and ``--help`` whatever the context: click caches the first option it builds."""
+        taken = {name for param in self.params for name in (*param.opts, *param.secondary_opts)}  # type: ignore[attr-defined]
+        return [name for name in ("-h", "--help") if name not in taken]
+
     def get_help_option(self, ctx: click.Context) -> click.Option | None:
         option = super().get_help_option(ctx)  # type: ignore[misc]
         if option is not None:
