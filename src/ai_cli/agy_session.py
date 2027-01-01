@@ -855,8 +855,32 @@ def _write(path: Path, doc: dict) -> None:
     replace_file(staged, path)
 
 
+def _record_resume(record_path: Path, before: str | None, after: str | None) -> None:
+    """Append the conversation the record held and the one this launch asks for."""
+    line = json.dumps({"at": datetime.now(UTC).isoformat(), "before": before, "after": after})
+    with record_path.with_suffix(".resumes.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+
+
 def _registry_lock_path(record_path: Path) -> Path:
     return record_path.parent / ".agy-slots.lock"
+
+
+def _session_of(slot: object) -> str:
+    return str(slot).removeprefix("g-").removeprefix("r-")
+
+
+def _is_stopped_twin(record_path: Path, other: dict) -> bool:
+    """A stopped record of this same session under its other route claims nothing."""
+    if _session_of(other.get("slot")) != _session_of(record_path.name.removesuffix(".agy.json")):
+        return False
+    launch = other.get("in_flight")
+    if not isinstance(launch, dict):
+        return False
+    try:
+        return not _writer_proved_live(launch)
+    except IdentityError:
+        return False
 
 
 def _owned_conversations(record_path: Path) -> dict[str, str]:
@@ -870,7 +894,7 @@ def _owned_conversations(record_path: Path) -> dict[str, str]:
             other = json.loads(sibling.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(other, dict):
+        if not isinstance(other, dict) or _is_stopped_twin(resolved, other):
             continue
         owner = str(other.get("slot") or sibling.stem)
         other_cid = other.get("conversation_id")
@@ -971,14 +995,11 @@ def prepare(
             if doc.get("slot") != slot or Path(doc["cwd"]).resolve() != resolved_cwd:
                 raise IdentityError("Antigravity slot identity does not match this launch")
             _check_writer(doc["in_flight"], slot=slot)
-        if (
-            doc is not None
-            and doc["phase"] == "confirmed"
-            and (start_fresh is not None or adopt_conversation is not None)
-        ):
+        if doc is not None and doc["phase"] == "confirmed" and start_fresh is not None:
             raise IdentityError(
-                "recovery approval requires a missing or unconfirmed slot record; existing identity is preserved"
+                "--start-fresh requires a missing or unconfirmed slot record; existing identity is preserved"
             )
+        before = doc["conversation_id"] if doc is not None else None
         owned_cids = _owned_conversations(path)
         adopt_id = None
         if adopt_conversation is not None:
@@ -989,11 +1010,6 @@ def prepare(
                 raise IdentityError(proof.reason)
             if doc is not None:
                 decision = "adopt-confirmed"
-        elif start_fresh is None and (doc is None or not ("adopted_from" in doc or doc.get("followed"))):
-            names = {slot, ai_name} if ai_name else {slot}
-            adopt_id = agy_client.newest_named_conversation(
-                resolved_cwd, names, owned=owned_cids, current=doc["conversation_id"] if doc is not None else None
-            )
         if adopt_id is not None:
             target = adopt_id
             doc = {
@@ -1077,6 +1093,7 @@ def prepare(
             "expected_conversation_id": None if target == "new" else target,
         }
         _write(path, doc)
+        _record_resume(path, before, None if target == "new" else target)
         if decision:
             output.warning(output.Tag.SESSION, "session", f"Antigravity slot {slot}: abandoned launch; {decision}.")
         return target, str(path), doc["in_flight"]["token"]

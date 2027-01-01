@@ -210,43 +210,59 @@ def named_agy_launch(tmp_path, monkeypatch):
     return launch, seed, state_dir, summary
 
 
-@pytest.mark.parametrize("args", [(), ("-r",)])
-def test_given_legacy_named_conversation_when_ai_g_relaunches_then_it_resumes_by_id(named_agy_launch, args):
-    launch, seed, _, summary = named_agy_launch
-    seed([(CONV_1, AI_NAME, "2026-01-01 00:00:00+00:00")])
-    before = summary.stat()
-
-    result = launch(*args)
-
-    assert result.exit_code == 0, result.output
-    assert f"Resumed {CONV_1}" in result.output
-    after = summary.stat()
-    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
-
-
-@pytest.mark.parametrize("already_bound", [False, True])
-def test_given_multiple_named_conversations_when_ai_g_relaunches_then_it_reports_and_resumes_newest(
-    named_agy_launch, already_bound
+def test_given_a_named_conversation_and_no_record_when_ai_g_relaunches_then_it_refuses_to_pick_by_title(
+    named_agy_launch,
 ):
-    launch, seed, _, _ = named_agy_launch
-    other_id = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
+    launch, seed, state_dir, _ = named_agy_launch
+    seed([(CONV_1, AI_NAME, "2026-01-01 00:00:00+00:00")])
+
+    result = launch("-r")
+
+    assert result.exit_code != 0
+    assert "--adopt-conversation" in result.output
+    assert not list(state_dir.glob("*.agy.json"))
+
+
+def test_given_two_conversations_under_one_title_when_ai_g_relaunches_then_the_recorded_id_resumes(
+    named_agy_launch,
+):
+    launch, seed, state_dir, _ = named_agy_launch
     seed(
         [
-            (CONV_2, SLOT, "2026-01-02 00:00:00+00:00"),
+            (CONV_2, AI_NAME, "2026-01-02 00:00:00+00:00"),
             (CONV_1, AI_NAME, "2026-01-01 00:00:00+00:00"),
-            (other_id, "another conversation", "2026-01-03 00:00:00+00:00"),
         ]
     )
-    if already_bound:
-        adopted = launch("-r", "-J", CONV_1)
-        assert adopted.exit_code == 0, adopted.output
-        assert f"Resumed {CONV_1}" in adopted.output
+    assert launch("-r", "-J", CONV_1).exit_code == 0
 
     result = launch("-r")
 
     assert result.exit_code == 0, result.output
-    assert f"Resumed {CONV_2}" in result.output
-    assert f"Resuming Antigravity conversation {CONV_2}" in result.output
+    assert f"Resumed {CONV_1}" in result.output
+    assert f"Resumed {CONV_2}" not in result.output
+    (history,) = state_dir.glob("*.resumes.jsonl")
+    last = json.loads(history.read_text(encoding="utf-8").splitlines()[-1])
+    assert (last["before"], last["after"]) == (CONV_1, CONV_1)
+
+
+def test_given_a_confirmed_record_when_another_conversation_is_approved_then_it_is_rebound(
+    named_agy_launch,
+):
+    launch, seed, state_dir, _ = named_agy_launch
+    seed(
+        [
+            (CONV_1, AI_NAME, "2026-01-01 00:00:00+00:00"),
+            (CONV_2, AI_NAME, "2026-01-02 00:00:00+00:00"),
+        ]
+    )
+    assert launch("-r", "-J", CONV_2).exit_code == 0
+
+    result = launch("-r", "-J", CONV_1)
+
+    assert result.exit_code == 0, result.output
+    assert f"Resumed {CONV_1}" in result.output
+    (record,) = state_dir.glob("*.agy.json")
+    assert json.loads(record.read_text(encoding="utf-8"))["conversation_id"] == CONV_1
 
 
 def test_given_empty_store_when_ai_g_starts_then_it_records_and_resumes_the_new_id(named_agy_launch):
@@ -4416,3 +4432,20 @@ def test_given_darwin_unconfined_ai_g_when_launched_then_execs_agy_directly_with
     result = CliRunner().invoke(main._cli_group, ["g", "1", "--no-worktree", "--bare"])
     assert result.exit_code == 0, result.output
     assert execed_agy == [("agy", ["agy", "--dangerously-skip-permissions", "--mode", "auto", "--remote-control"])]
+
+
+@pytest.mark.parametrize(("twin", "claims"), [("g-r-alpha", False), ("g-beta", True)])
+def test_given_a_stopped_record_when_ownership_is_read_then_only_another_session_claims(tmp_path, twin, claims):
+    record = tmp_path / "g-alpha.agy.json"
+    (tmp_path / f"{twin}.agy.json").write_text(
+        json.dumps(
+            {
+                "slot": twin,
+                "conversation_id": CONV_1,
+                "in_flight": {"writer": {"pid": 2**22 + 1, "backend": "procfs", "start_time": 5}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert (CONV_1.lower() in agy_session._owned_conversations(record)) is claims

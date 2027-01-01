@@ -822,25 +822,6 @@ class Antigravity(Adapter):
         brain = self.store_root() / "brain" / conversation_id
         return brain if brain.is_dir() else None
 
-    def newest_named_conversation(
-        self, worktree: Path, names: set[str], *, owned: dict[str, str], current: str | None
-    ) -> str | None:
-        """Return an exact title/workspace match newer than the current binding, if any."""
-        candidates: list[tuple[float, bool, str]] = []
-        current = current.lower() if current else None
-        for cid, paths, title, modified in self._read_db_rows(include_modified=True):
-            if cid in owned or (cid != current and title not in names):
-                continue
-            if not any(Path(path).resolve() == worktree for path in paths):
-                continue
-            data = self._conversation_data(cid)
-            if data is None:
-                continue
-            epoch = modified if modified is not None else data.stat().st_mtime
-            candidates.append((epoch, cid == current, cid))
-        chosen = max(candidates)[2] if candidates else None
-        return chosen if chosen != current else None
-
     def _root_problem(self) -> str | None:
         problem = super()._root_problem()
         if problem:
