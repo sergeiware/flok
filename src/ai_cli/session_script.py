@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from . import config as _config
+from . import probe_reaper
 from .background_attach import DAEMON_IDENTITY_ENV
 from .direnv_setup import PROJECT_ENV_REFUSED_EXIT
 from .iterm2_restore import INHERITED_LAUNCH_REASON_VAR, LAUNCH_REASON_VAR
@@ -756,6 +757,7 @@ def get_engine_script(
     }
     if probe:
         _meta_dict["probe"] = True
+        _meta_dict["launcher"] = probe_reaper.recorded_launcher(_config.get_xdg_state_home(), _meta_dict["session"])
         if probe_repo is not None:
             _meta_dict["probe_repo"] = str(probe_repo)
     if engine == "g":

@@ -1,0 +1,190 @@
+"""End a throwaway probe session once nobody is left to use it.
+
+A probe is ended only when no terminal is attached and the process that launched it
+is gone. A probe launched before launchers were recorded is ended only when no
+terminal is attached and it has no turn in progress: its client never started a
+conversation, or the last Codex turn finished.
+"""
+
+import json
+import logging
+import os
+import subprocess
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import psutil
+
+from . import tmux_binary
+
+LOGGER = logging.getLogger(__name__)
+_CLIENTS = frozenset({"claude", "codex", "agy", "pi"})
+_CONVERSATION_KEYS = {"cx": ("codex", "thread_id"), "g": ("agy", "conversation_id")}
+_EXIT_WAIT_SECONDS = 10
+
+
+@dataclass(frozen=True)
+class Probe:
+    session_id: str
+    session: str
+    title: str
+    repo: Path | None
+    abandoned: bool
+    reason: str
+
+
+def launcher_identity() -> dict[str, float] | None:
+    """The agent client that asked for this launch, else the process that ran ``ai``."""
+    try:
+        parents = psutil.Process().parents()
+        launcher = next((p for p in parents if p.name() in _CLIENTS), parents[0] if parents else None)
+        return None if launcher is None else {"pid": launcher.pid, "started": launcher.create_time()}
+    except psutil.Error:
+        return None
+
+
+def recorded_launcher(state_home: Path, session: str) -> dict[str, float] | None:
+    """A script regenerated inside its own session keeps the launcher; a new launch records one."""
+    if os.environ.get("AI_TMUX_SESSION") == session:
+        return (_read(state_home / f"session-meta-{session}.json") or {}).get("launcher")
+    return launcher_identity()
+
+
+def _read(path: Path) -> dict | None:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _launcher_gone(launcher: object) -> bool:
+    if not isinstance(launcher, dict):
+        return False
+    pid, started = launcher.get("pid"), launcher.get("started")
+    if not isinstance(pid, int) or not isinstance(started, float):
+        return False
+    try:
+        process = psutil.Process(pid)
+        return process.status() == psutil.STATUS_ZOMBIE or abs(process.create_time() - started) > 0.01
+    except psutil.NoSuchProcess:
+        return True
+    except psutil.Error:
+        return False
+
+
+def _judge(state_home: Path, session: str, meta: dict, attached: bool) -> tuple[bool, str]:
+    if attached:
+        return False, "a terminal is attached"
+    if "launcher" in meta:
+        if _launcher_gone(meta["launcher"]):
+            return True, "its launcher is gone"
+        return False, "its launcher is still running or unknown"
+    keys = _CONVERSATION_KEYS.get(str(meta.get("engine")))
+    record = _read(state_home / "sessions" / f"{session}.{keys[0]}.json") if keys else None
+    if keys and record is not None and keys[1] in record and record[keys[1]] is None:
+        return True, "no launcher was recorded and no conversation ever started"
+    if record is not None and _last_turn_finished(record.get("rollout_path")):
+        return True, "no launcher was recorded and its last turn finished"
+    return False, "no launcher was recorded and a turn may be in progress"
+
+
+def _last_turn_finished(rollout: object) -> bool:
+    if not isinstance(rollout, str):
+        return False
+    last = None
+    try:
+        with Path(rollout).open(encoding="utf-8") as lines:
+            for line in lines:
+                if '"task_' not in line and '"turn_aborted"' not in line:
+                    continue
+                row = json.loads(line)
+                kind = (row.get("payload") or {}).get("type")
+                if row.get("type") == "event_msg" and kind in ("task_started", "task_complete", "turn_aborted"):
+                    last = kind
+    except (OSError, ValueError, AttributeError):
+        return False
+    return last in ("task_complete", "turn_aborted")
+
+
+def _tmux(args: Sequence[str]) -> str:
+    result = subprocess.run([*tmux_binary.command(), *args], capture_output=True, text=True, timeout=10, check=False)
+    if result.returncode:
+        if args[0] == "list-sessions" and ("no server running" in result.stderr or "error connecting" in result.stderr):
+            return ""
+        raise RuntimeError(f"tmux {args[0]} failed")
+    return result.stdout
+
+
+def probes(state_home: Path) -> list[Probe]:
+    """Every running probe session, each with whether it is abandoned and why."""
+    if tmux_binary.which() is None:
+        return []
+    found = []
+    for line in _tmux(["list-sessions", "-F", "#{session_id}\t#{session_attached}\t#{session_name}"]).splitlines():
+        session_id, attached, session = line.split("\t", 2)
+        meta = _read(state_home / f"session-meta-{session}.json")
+        if not meta or meta.get("probe") is not True:
+            continue
+        abandoned, reason = _judge(state_home, session, meta, attached != "0")
+        repo = Path(meta["probe_repo"]) if meta.get("probe_repo") else None
+        found.append(Probe(session_id, session, str(meta.get("ai_name") or session), repo, abandoned, reason))
+    return found
+
+
+def _pane_processes(session_id: str) -> list[psutil.Process]:
+    processes = []
+    for pid in _tmux(["list-panes", "-s", "-t", session_id, "-F", "#{pane_pid}"]).split():
+        try:
+            pane = psutil.Process(int(pid))
+            processes += [pane, *pane.children(recursive=True)]
+        except psutil.Error:
+            continue
+    return processes
+
+
+def end(probe: Probe, retire: Callable[[Path, str], object]) -> str:
+    """Close one abandoned probe's tmux session, then retire its worktree if that is safe."""
+    processes = _pane_processes(probe.session_id)
+    _tmux(
+        [
+            "if-shell",
+            "-F",
+            "-t",
+            probe.session_id,
+            "#{==:#{session_attached},0}",
+            f"kill-session -t '{probe.session_id}'",
+        ]
+    )
+    if probe.session_id in _tmux(["list-sessions", "-F", "#{session_id}"]).split():
+        return "kept: a terminal attached first"
+    psutil.wait_procs(processes, timeout=_EXIT_WAIT_SECONDS)
+    if probe.repo is None:
+        return "ended; no repository recorded, worktree kept"
+    try:
+        retire(probe.repo, probe.title)
+    except (ValueError, RuntimeError, OSError) as exc:
+        return f"ended; worktree kept: {exc}"
+    return "ended; worktree retired"
+
+
+def _retire(repo: Path, title: str) -> object:
+    from .session_retire import retire_session
+
+    return retire_session(repo, title)
+
+
+def end_abandoned(state_home: Path, retire: Callable[[Path, str], object] = _retire) -> list[tuple[str, str]]:
+    """End every abandoned probe; one that cannot be ended does not stop the others."""
+    ended = []
+    for probe in probes(state_home):
+        if not probe.abandoned or probe.session == os.environ.get("AI_TMUX_SESSION"):
+            continue
+        try:
+            outcome = end(probe, retire)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            outcome = f"failed: {exc}"
+        LOGGER.warning("probe_reaper session=%s reason=%s outcome=%s", probe.session, probe.reason, outcome)
+        ended.append((probe.session, outcome))
+    return ended
