@@ -25,7 +25,7 @@ from typing import Protocol, TypeGuard
 import portalocker
 import psutil
 
-from . import tmux_binary
+from . import probe_reaper, tmux_binary
 from .atomic_file import replace_file
 from .process_probe import ProcessIdentity, ProcessProbe, probe_for
 
@@ -573,6 +573,12 @@ def run_stale_session_reaper(
             reaper.evaluate_once()
         except Exception:
             LOGGER.exception("stale_session_reaper reason=interval_error")
+        settings = config.get("stale_session_reaper")
+        if not isinstance(settings, Mapping) or settings.get("end_abandoned_probes", True):
+            try:
+                probe_reaper.end_abandoned(state_home)
+            except Exception:
+                LOGGER.exception("stale_session_reaper reason=probe_error")
         pause(REAPER_CADENCE_SECONDS)
 
 

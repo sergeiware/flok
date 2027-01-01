@@ -1127,6 +1127,21 @@ def cmd_session_reaper_status():
     sys.exit(0 if _process_manager._cmd_stale_session_reaper_status() else 1)
 
 
+@cmd_session_reaper_group.command("probes", help="End the probe sessions nobody is left to use")
+@click.option("-n", "--dry-run", is_flag=True, help="List every running probe and why it would be ended or kept")
+def cmd_session_reaper_probes(dry_run):
+    from . import probe_reaper
+
+    state_home = _config.get_xdg_state_home()
+    if dry_run:
+        for probe in probe_reaper.probes(state_home):
+            verdict = "would end" if probe.abandoned else "keep"
+            _out.emit(Tag.SESSION, "exit", f"{verdict} {probe.session}: {probe.reason}")
+        return
+    for session, outcome in probe_reaper.end_abandoned(state_home):
+        _out.emit(Tag.SESSION, "exit", f"{session}: {outcome}")
+
+
 @cmd_session_reaper_group.command("run", hidden=True)
 def cmd_session_reaper_run():
     from .stale_session_reaper import run_stale_session_reaper
