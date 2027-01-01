@@ -33,6 +33,13 @@ mode = os.environ.get('TEST_T3_MODE', '')
 if mode == 'unreadable' or (mode == 'refused' and args[:2] == ['thread', 'start']):
     print('Provider unavailable: ' + 'details ' * 100, file=sys.stderr)
     sys.exit(3)
+if args[:2] == ['thread', 'show']:
+    stored = json.loads((root / 'threads.json').read_text())
+    row = next(row for row in stored if row['threadId'] == args[2])
+    if mode == 'folder-unreadable':
+        sys.exit(3)
+    print(json.dumps(dict(thread=dict(row, worktreePath=row.get('worktreePath')))))
+    sys.exit(0)
 project = args[args.index('--project') + 1] if '--project' in args else args[2]
 known = root / 'known.json'
 projects = json.loads(known.read_text()) if known.exists() else []
@@ -57,7 +64,8 @@ if args[:2] == ['thread', 'list']:
             if time.monotonic() >= deadline:
                 sys.exit(5)
             time.sleep(0.01)
-    print(json.dumps([row for row in rows if row.get('project') == project]))
+    listed = [{k: v for k, v in row.items() if k != 'worktreePath'} for row in rows if row.get('project') == project]
+    print(json.dumps(listed))
 elif args[:2] == ['thread', 'start']:
     message = sys.stdin.read() if args[3] == '-' else args[3]
     if args[3].startswith('-') and args[3] != '-':
