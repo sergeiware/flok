@@ -31,6 +31,7 @@ pytestmark = [FLOW_BACKEND, pytest.mark.usefixtures("registry_backend")]
         "unreadable",
         "timeout",
         "missing",
+        "replaced",
     ],
 )
 def test_given_t3_launch_when_looking_up_then_frontend_evidence_owns_result(world, monkeypatch, command, case):
@@ -55,7 +56,7 @@ def test_given_t3_launch_when_looking_up_then_frontend_evidence_owns_result(worl
     threads = json.loads(threads_path.read_text())
     worktree = str(world.fleet.repo / ".worktrees" / "thread-worktree")
     threads[0]["worktreePath"] = worktree
-    if case in ("legacy", "other-project", "ambiguous"):
+    if case in ("legacy", "other-project", "ambiguous", "replaced"):
         record.pop("t3_thread_id")
         record.pop("frontend")
         path.write_text(json.dumps(doc))
@@ -71,6 +72,8 @@ def test_given_t3_launch_when_looking_up_then_frontend_evidence_owns_result(worl
         threads.append({**threads[0], "threadId": "thread-2", "project": str(other)})
     if case == "ambiguous":
         threads.append({**threads[0], "threadId": "thread-2"})
+    if case == "replaced":
+        threads.append({**threads[0], "threadId": "thread-0", "settledAt": "2026-01-01T00:00:00Z"})
     if case == "settled":
         threads[0]["settledAt"] = "2026-01-01T00:00:00Z"
     threads_path.write_text(json.dumps(threads))

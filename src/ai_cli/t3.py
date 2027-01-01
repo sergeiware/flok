@@ -337,6 +337,10 @@ def lookup(cfg: dict, records: list[dict]) -> tuple[list[dict], set[str], list[s
                 else row["title"] == title and os.path.normcase(row["project"]) == project
             )
         ]
+        live = [row for row in candidates if not row.get("settledAt")]
+        if len(live) == 1:
+            consumed.update((row["project"], row["threadId"]) for row in candidates)
+            candidates = live
         if len(candidates) == 1:
             seen.add(title)
             thread = candidates[0]
