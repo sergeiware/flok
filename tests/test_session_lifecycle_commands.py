@@ -188,6 +188,15 @@ def test_given_codex_confirmation_when_the_thread_is_known_then_start_command_ru
     "command",
     [
         ["codex", "resume", "--remote", "unix:///tmp/socket", "11111111-1111-4111-8111-111111111111"],
+        ["codex", "resume", "11111111-1111-4111-8111-111111111111", "--no-alt-screen", "--search"],
+        [
+            "codex",
+            "resume",
+            "11111111-1111-4111-8111-111111111111",
+            "--profile=review",
+            "--enable",
+            "example_feature",
+        ],
         ["python", "-m", "ai_cli.codex_headless", "11111111-1111-4111-8111-111111111111"],
     ],
 )
