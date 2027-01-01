@@ -538,8 +538,10 @@ def test_adopt_given_an_unknown_title_and_an_unrelated_live_session_when_adopted
 
 
 def test_adopt_given_a_dead_session_record_when_adopted_then_allowed(world, adopt, existing_worktree):
-    (world["home"] / "sessions" / "4242.json").write_text(
-        json.dumps({"pid": 4242, "name": "myrepo-tst-2", "cwd": str(world["repo"])})
+    finished = spawn_owned_python("")
+    finished.wait()
+    (world["home"] / "sessions" / f"{finished.pid}.json").write_text(
+        json.dumps({"pid": finished.pid, "name": "myrepo-tst-2", "cwd": str(world["repo"])})
     )
     result = adopt()
     assert result.resolved is not None

@@ -15,6 +15,7 @@ import uuid
 
 import pytest
 from conftest import run_cli
+from process_ownership import spawn_owned_python
 
 from ai_cli import config, probe_reaper, tmux_binary
 from ai_cli.session_retire import RetireError
@@ -58,7 +59,7 @@ def _codex(host, session: str, **record) -> None:
 
 
 def _gone_launcher() -> dict:
-    finished = subprocess.Popen([sys.executable, "-c", ""])
+    finished = spawn_owned_python("")
     finished.wait()
     return {"pid": finished.pid, "started": 1.0}
 
