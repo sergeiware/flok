@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 import uuid as uuid_module
 from pathlib import Path
 from typing import cast
@@ -125,7 +126,7 @@ from .session_launch import migration as _launch_migration
 from .session_launch import remote as _remote_launch
 from .session_launch import terminal as _terminal
 from .session_launch.remote import _REMOTE_SHELL_PROBE_CMD as _REMOTE_SHELL_PROBE_CMD
-from .session_ls import _do_ls
+from .session_ls import list_sessions_now as _list_sessions_now
 from .session_script import get_engine_script  # noqa: F401
 from .transport import (  # noqa: F401
     _ensure_tailscale_up,
@@ -341,6 +342,10 @@ def _do_reconnect(requested: "list[int] | None", config: dict) -> None:
         project_arg = f" -p {shlex.quote(proj_prefix)}" if proj_prefix else ""
         _out.emit(Tag.REMOTE, "reconnect", f"  ai c {shlex.quote(session_name)} -R{project_arg}{_transport_tag}")
     sys.exit(0)
+
+
+def _do_ls(show_all: bool) -> None:
+    _list_sessions_now(show_all, int(time.time()))
 
 
 def _do_color(color_arg: str) -> None:

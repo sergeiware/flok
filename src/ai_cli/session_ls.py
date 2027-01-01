@@ -3,7 +3,6 @@
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 from . import config as _config
@@ -26,7 +25,7 @@ def _live_t3_threads() -> tuple[dict, dict[str, dict]]:
     return cfg, {row["threadId"]: row for row in threads if not row.get("settledAt")}
 
 
-def _do_ls(show_all: bool) -> None:
+def list_sessions_now(show_all: bool, now: int) -> None:
     from . import t3
 
     cfg, t3_threads = _live_t3_threads()
@@ -87,7 +86,6 @@ def _do_ls(show_all: bool) -> None:
         _out.emit(Tag.SESSIONS, "list", "No tmux sessions found (is tmux running?)", err=True)
         sys.exit(0)
 
-    now = int(time.time())
     sessions = list(sessions_by_name.items())
 
     if not sessions and not t3_threads:
