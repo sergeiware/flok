@@ -17,6 +17,7 @@ import pytest
 from conftest import run_cli
 
 from ai_cli import config, probe_reaper, tmux_binary
+from ai_cli.session_retire import RetireError
 
 pytestmark = [
     pytest.mark.real_tmux,
@@ -109,7 +110,17 @@ def test_an_ended_probe_has_its_worktree_retired_and_a_refusal_keeps_it(host, tm
 
     def refuse(repo, title):
         asked.append((repo, title))
-        raise ValueError("uncommitted work")
+        raise RetireError("uncommitted work")
 
     assert probe_reaper.end_abandoned(host[1], refuse) == [(session, "ended; worktree kept: uncommitted work")]
     assert asked == [(tmp_path, session)]
+
+
+def test_regenerating_a_running_probes_script_keeps_its_launcher(host):
+    recorded = {"pid": 4242, "started": 5.0}
+    session = _start(host, probe=True, launcher=recorded)
+    legacy = _start(host, probe=True)
+
+    assert probe_reaper.recorded_launcher(host[1], session) == recorded
+    assert probe_reaper.recorded_launcher(host[1], legacy) is None
+    assert probe_reaper.recorded_launcher(host[1], "cx-probe-not-running") == probe_reaper.launcher_identity()
