@@ -866,6 +866,23 @@ def _registry_lock_path(record_path: Path) -> Path:
     return record_path.parent / ".agy-slots.lock"
 
 
+def _session_of(slot: object) -> str:
+    return str(slot).removeprefix("g-").removeprefix("r-")
+
+
+def _is_stopped_twin(record_path: Path, other: dict) -> bool:
+    """A stopped record of this same session under its other route claims nothing."""
+    if _session_of(other.get("slot")) != _session_of(record_path.name.removesuffix(".agy.json")):
+        return False
+    launch = other.get("in_flight")
+    if not isinstance(launch, dict):
+        return False
+    try:
+        return not _writer_proved_live(launch)
+    except IdentityError:
+        return False
+
+
 def _owned_conversations(record_path: Path) -> dict[str, str]:
     """Return ``{lowercase_uuid: owner_slot}`` for all sibling ``*.agy.json`` records."""
     resolved = record_path.resolve()
@@ -877,7 +894,7 @@ def _owned_conversations(record_path: Path) -> dict[str, str]:
             other = json.loads(sibling.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(other, dict):
+        if not isinstance(other, dict) or _is_stopped_twin(resolved, other):
             continue
         owner = str(other.get("slot") or sibling.stem)
         other_cid = other.get("conversation_id")

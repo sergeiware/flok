@@ -4432,3 +4432,20 @@ def test_given_darwin_unconfined_ai_g_when_launched_then_execs_agy_directly_with
     result = CliRunner().invoke(main._cli_group, ["g", "1", "--no-worktree", "--bare"])
     assert result.exit_code == 0, result.output
     assert execed_agy == [("agy", ["agy", "--dangerously-skip-permissions", "--mode", "auto", "--remote-control"])]
+
+
+@pytest.mark.parametrize(("twin", "claims"), [("g-r-alpha", False), ("g-beta", True)])
+def test_given_a_stopped_record_when_ownership_is_read_then_only_another_session_claims(tmp_path, twin, claims):
+    record = tmp_path / "g-alpha.agy.json"
+    (tmp_path / f"{twin}.agy.json").write_text(
+        json.dumps(
+            {
+                "slot": twin,
+                "conversation_id": CONV_1,
+                "in_flight": {"writer": {"pid": 2**22 + 1, "backend": "procfs", "start_time": 5}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert (CONV_1.lower() in agy_session._owned_conversations(record)) is claims
