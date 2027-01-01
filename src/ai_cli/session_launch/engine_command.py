@@ -233,6 +233,7 @@ def _engine_script_from_meta(
         launch_log_path=meta.get("launch_log_path") or None,
         probe=meta.get("probe", False),
         probe_repo=probe_repo,
+        launcher_record={key: meta[key] for key in ("launcher",) if key in meta},
         disallowed_tools=disallowed_tools,
     )
 

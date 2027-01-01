@@ -382,6 +382,7 @@ after changing a command's help, never edit it by hand.
 | [`ai rollback-names`](docs/reference/cli.md#ai-rollback-names) | Session names: copy every hold and rename the fleet's Dolt database has and the frozen old tree lacks back onto the old tree in one commit, with Dolt writes off, restoring its schema-1 policy once the policy file names the git tree again; refuses, writing nothing, if one cannot be kept there |
 | [`ai seed-name-verdicts`](docs/reference/cli.md#ai-seed-name-verdicts) | Session names: apply the owner's approvals from a seed file, after checking it part by part against the owner-approved oracle the cutover record pins |
 | [`ai session-reaper`](docs/reference/cli.md#ai-session-reaper) | Independently managed stale-session reaper |
+| [`ai session-reaper probes`](docs/reference/cli.md#ai-session-reaper-probes) | End the probe sessions nobody is left to use |
 | [`ai session-reaper start`](docs/reference/cli.md#ai-session-reaper-start) | Register the stale-session reaper with Circus |
 | [`ai session-reaper status`](docs/reference/cli.md#ai-session-reaper-status) | Show stale-session reaper status |
 | [`ai session-reaper stop`](docs/reference/cli.md#ai-session-reaper-stop) | Stop the stale-session reaper |
@@ -2069,6 +2070,9 @@ stale_session_timeout = 15
 mode = "observe"
 # Set `mode = "reap"` only after reviewing observe-mode logs.
 stale_after_seconds = 600
+## End a -t/--probe session once no terminal is attached and the process that
+## launched it is gone, whatever the mode above says.
+end_abandoned_probes = true
 
 [sidecar]
 enabled = false                # opt in to the optional wake sidecar
