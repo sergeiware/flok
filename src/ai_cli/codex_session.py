@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import io
 import json
 import math
 import os
@@ -39,7 +40,7 @@ from pathlib import Path
 
 import portalocker
 
-from . import output, session_model, slot_writer_recovery, tmux_binary
+from . import codex_rollouts, output, session_model, slot_writer_recovery, tmux_binary
 from .atomic_file import replace_file, write_private
 from .launch_permissions import SESSION_NAME_ENV as SESSION_NAME_ENV
 from .output import Untagged
@@ -100,6 +101,10 @@ def hook_contract() -> dict:
 
 class IdentityError(ValueError):
     """The slot cannot safely identify a resumable native thread."""
+
+
+class ResumeFailedError(IdentityError):
+    """The thread the slot would resume cannot be proved resumable."""
 
 
 class AttachedThreadError(IdentityError):
@@ -351,12 +356,12 @@ def prepare(
                         doc["resumable"] = {"thread_id": doc["thread_id"], "rollout_path": probe.reason}
                     target = doc["thread_id"]
                 elif doc["result"] == "confirmed":
-                    raise IdentityError(probe.reason)
+                    raise ResumeFailedError(probe.reason)
                 elif doc["resumable"] is not None:
                     saved = doc["resumable"]
                     proof = _client().probe_thread(cwd, saved["thread_id"])
                     if proof.state != PRESENT:
-                        raise IdentityError(proof.reason)
+                        raise ResumeFailedError(proof.reason)
                     target = saved["thread_id"]
             decision = "resume-confirmed" if target != "new" else "abandoned-unconfirmed; start-fresh"
         else:
@@ -584,7 +589,7 @@ def _has_rollout(home: Path, thread_id: str) -> bool:
     sessions = home / "sessions"
     if not sessions.is_dir():
         return False
-    return any(sessions.rglob(f"rollout-*{thread_id}.jsonl")) or any(sessions.rglob(f"rollout-*{thread_id}.jsonl.zst"))
+    return bool(codex_rollouts.paths(sessions, thread_id))
 
 
 def find_thread(name: str, home: Path | None = None, *, resumable: bool = True) -> str | None:
@@ -972,13 +977,13 @@ def resume_model_flags(thread_id: str, extra_args: list[str]) -> list[str]:
     if not re.fullmatch(r"[0-9a-fA-F-]{36}", thread_id):
         warn_unrestored_model(extra_args)
         return []
-    paths = list((codex_home() / "sessions").rglob(f"rollout-*{thread_id}.jsonl"))
+    paths = codex_rollouts.paths(codex_home() / "sessions", thread_id)
     if len(paths) != 1:
         warn_unrestored_model(extra_args)
         return []
     latest = None
     try:
-        with paths[0].open(encoding="utf-8") as stream:
+        with io.TextIOWrapper(codex_rollouts.open_binary(paths[0]), encoding="utf-8") as stream:
             for line in stream:
                 try:
                     event = json.loads(line)
@@ -988,7 +993,7 @@ def resume_model_flags(thread_id: str, extra_args: list[str]) -> list[str]:
                     payload = event.get("payload")
                     if isinstance(payload, dict):
                         latest = payload
-    except (OSError, UnicodeError):
+    except (OSError, UnicodeError, EOFError, codex_rollouts.Error):
         warn_unrestored_model(extra_args)
         return []
     if latest is None:
@@ -1039,6 +1044,7 @@ def main(argv: list[str] | None = None) -> int:
                 extra_args = codex_passthrough_args(raw[sep + 1 :])
                 raw = raw[:sep]
             start_fresh = None
+            session_name = None
             expected_thread = None
             expected_version = None
             sandbox = False
@@ -1187,6 +1193,10 @@ def main(argv: list[str] | None = None) -> int:
             output.raw(Untagged.INTERNAL_REPLY, record)
             output.raw(Untagged.INTERNAL_REPLY, token)
         except IdentityError as exc:
+            if isinstance(exc, ResumeFailedError) and session_name:
+                from .session_launch.reuse_gate import record_resume
+
+                record_resume("cx", session_name, str(exc))
             output.error(output.Tag.SESSION, "session", f"Codex identity unknown: {exc}")
             return 76 if raw[:1] == ["launch"] else 1
         except (

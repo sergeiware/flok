@@ -9,6 +9,8 @@ import sys
 import uuid
 from pathlib import Path
 
+from . import codex_rollouts
+
 _CLOSED_SYSTEM_HELPERS = frozenset({"(sd-pam)", "chrome", "ssh-agent", "sshd", "sshd-session", "systemd"})
 
 
@@ -67,7 +69,7 @@ def rollout_writers(home: Path, thread: str, *, proc: Path = Path("/proc")) -> s
     try:
         if str(uuid.UUID(thread)) != thread:
             raise ValueError("invalid thread")
-        paths = list((home / "sessions").rglob(f"rollout-*{thread}.jsonl"))
+        paths = codex_rollouts.paths(home / "sessions", thread)
         if len(paths) != 1:
             raise ValueError("rollout missing or ambiguous")
         target = paths[0].stat()

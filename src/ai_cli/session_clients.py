@@ -9,7 +9,7 @@ docs/plans/session-name-identifiers-phase-3-notes.md:
 Client     Store                                                 Working directory, id, title
 ========== ===================================================== ===================================
 claude     ``~/.claude/projects/<slug>/*.jsonl``                 the slug; ``sessionId``; ``customTitle``
-codex      ``~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl``      first record ``payload.cwd``, ``payload.id``
+codex      ``~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl[.zst]`` first record ``payload.cwd``, ``payload.id``
 pi         ``~/.pi/agent/sessions/--<cwd>--/*.jsonl``            first record ``cwd``, ``id``; ``session_info.name``
 agy        ``~/.gemini/antigravity-cli/``                        ``conversation_summaries.db``, ``last_conversations.json``
 gemini     ``~/.gemini/tmp/<project id>/chats/*``                ``~/.gemini/projects.json`` maps path to id
@@ -37,7 +37,7 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 from uuid import UUID
 
-from . import agy_records
+from . import agy_records, codex_rollouts
 from .atomic_file import replace_file
 from .cc_migrate import RECORD_NAME_KEYS, cc_project_dir
 
@@ -80,10 +80,10 @@ class RenameResult:
 
 def _read_first_json(path: Path) -> dict | None:
     try:
-        with path.open("rb") as handle:
+        with codex_rollouts.open_binary(path) as handle:
             first = handle.readline()
         value = json.loads(first)
-    except (OSError, ValueError):
+    except (OSError, ValueError, EOFError, codex_rollouts.Error):
         return None
     return value if isinstance(value, dict) else None
 
@@ -96,7 +96,8 @@ def _write_atomic(path: Path, data: bytes) -> None:
 
 def _rewrite_lines(path: Path, rewrite) -> bytes | None:
     """Rewrite each JSON line of ``path`` through ``rewrite``; return the old bytes when anything changed."""
-    before = path.read_bytes()
+    stored = path.read_bytes()
+    before = codex_rollouts.unpack(path, stored)
     out: list[bytes] = []
     changed = False
     for raw in before.splitlines(keepends=True):
@@ -118,8 +119,8 @@ def _rewrite_lines(path: Path, rewrite) -> bytes | None:
         out.append(json.dumps(new, ensure_ascii=False).encode("utf-8") + (ending or b"\n"))
     if not changed:
         return None
-    _write_atomic(path, b"".join(out))
-    return before
+    _write_atomic(path, codex_rollouts.pack(path, b"".join(out)))
+    return stored
 
 
 def rollback(changes: Iterable[Changed]) -> list[str]:
@@ -506,7 +507,7 @@ class Codex(Adapter):
         return Record(self.client, path, payload.get("cwd"), payload.get("id"), None)
 
     def all_records(self) -> list[Record]:
-        return [self._record(path) for path in sorted(self.store_root().glob("*/*/*/rollout-*.jsonl"))]
+        return [self._record(path) for path in codex_rollouts.paths(self.store_root())]
 
     def records_titled(self, title: str) -> list[Record]:
         # A rollout carries no title, so no record can match one.
@@ -520,7 +521,7 @@ class Codex(Adapter):
         """
         target = str(worktree)
         broken: list[Record] = []
-        for path in sorted(self.store_root().glob("*/*/*/rollout-*.jsonl")):
+        for path in codex_rollouts.paths(self.store_root()):
             record = self._record(path)
             if record.cwd == target:
                 return [record]

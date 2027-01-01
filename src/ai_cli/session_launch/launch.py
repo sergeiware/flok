@@ -1809,6 +1809,7 @@ def _launch_bare(
             agy_recovery_args=agy_recovery_args,
         )
     except _transcript_restore.TranscriptRestoreError as exc:
+        _reuse_gate.record_resume(engine, ai_name, str(exc))
         reporter.error("resume", str(exc))
         sys.exit(1)
     except _claude_resume._LiveClaudeSessionError as exc:
@@ -2994,6 +2995,11 @@ def _do_session_launch(
         except _session.SessionSlotAmbiguityError as exc:
             reporter.error("resume", str(exc))
             sys.exit(1)
+
+    if resume_target is not None and resume_target.title and not (remote or t3_launch or agy_recovery):
+        _reuse_gate.require_conversation(
+            engine, resume_target.title, _resume_root_path, dry_run=dry_run, reporter=reporter
+        )
 
     if dry_run and t3_launch:
         _, title = resolve_identity(plan_only=True)
