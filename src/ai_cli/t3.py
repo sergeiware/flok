@@ -40,7 +40,7 @@ def _call(arguments: list[str], *, starting: str = "", message: str | None = Non
             input=message,
             capture_output=True,
             text=True,
-            timeout=2 if arguments[:2] == ["thread", "list"] else 30,
+            timeout=2 if arguments[:2] in (["thread", "list"], ["thread", "show"]) else 30,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
@@ -139,7 +139,31 @@ def discover(cfg: dict, *, launches: list[dict] | None = None) -> tuple[list[dic
                 found.extend({**row, "project": str(project)} for row in future.result())
             except T3Error as exc:
                 notes.append(f"T3 cannot be read for {project.name}: {exc}")
+        shown = {}
+        for row in found:
+            if "worktreePath" in row:
+                continue
+            if row.get("settledAt"):
+                row["worktreePath"] = None
+            else:
+                shown.setdefault(row["threadId"], workers.submit(_thread_folder, row["threadId"]))
+        for row in found:
+            if "worktreePath" in row:
+                continue
+            try:
+                row["worktreePath"] = shown[row["threadId"]].result() or row["project"]
+            except T3Error as exc:
+                row["worktreePath"] = None
+                notes.append(f"T3 folder is unknown for {row['title']}: {exc}")
     return found, notes
+
+
+def _thread_folder(identifier: str) -> str | None:
+    result = _call(["thread", "show", identifier])
+    thread = result.get("thread") if isinstance(result, dict) else None
+    if not isinstance(thread, dict) or "worktreePath" not in thread:
+        raise T3Error("T3 returned unreadable thread data")
+    return thread["worktreePath"]
 
 
 def launch_arguments(engine: str, name: str, arguments: list[str]) -> tuple[str, list[str]]:
@@ -277,7 +301,9 @@ def reading(thread: dict) -> dict:
         else "running",
         "worktree": None
         if thread.get("unreadable")
-        else thread.get("worktreePath") or thread.get("worktree") or thread.get("project"),
+        else thread["worktreePath"]
+        if "worktreePath" in thread
+        else thread.get("worktree") or thread.get("project"),
         "send": f't3 thread send {identifier} "text"' if identifier else "",
     }
 
