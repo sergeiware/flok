@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from conftest import run_cli
 from host_naming_registry import refuse_the_hosts_naming_registry  # noqa: F401
-from test_session_reuse_gate import _ai, stopped_session  # noqa: F401
+from test_session_reuse_gate import stopped_session  # noqa: F401
 
 from ai_cli import codex_rollouts, codex_session, config, launch_reporter, transcript_restore
 from ai_cli.canonical_worktrees import register_canonical_worktree
@@ -154,11 +154,12 @@ def test_given_a_missing_conversation_and_a_failing_restore_when_the_command_res
     slots = config.get_xdg_state_home() / "sessions"
     before = sorted(slots.glob("*")) if slots.is_dir() else []
 
-    code, output = _ai(stopped_session, "cx", title, "-r", "--detached")
+    monkeypatch.chdir(stopped_session)
+    code, out, err = run_cli(["ai", "cx", title, "-r", "-b"], config.load_config())
 
-    assert code == 1, output
-    assert f"conversation {THREAD} of {title} is not on this machine" in output
-    assert "Transcript restore" in output
+    assert code == 1, out + err
+    assert f"conversation {THREAD} of {title} is not on this machine" in out + err
+    assert "Transcript restore" in out + err
     assert (sorted(slots.glob("*")) if slots.is_dir() else []) == before
 
 
