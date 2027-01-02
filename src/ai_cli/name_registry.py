@@ -1532,7 +1532,14 @@ def check_reserved_client(
             row = {key: value for key, value in pending.items() if key != "op"}
     if row is not None:
         owner = row.get("client") if isinstance(row, dict) else None
-        if owner in session_title.CLIENTS.values() and owner != client:
+        same_role_move = (
+            not claim
+            and isinstance(row, dict)
+            and row.get("kind") in ("session", "label")
+            and here.holds(row)
+            and (not repo_alias or row.get("repo_alias") == repo_alias)
+        )
+        if owner in session_title.CLIENTS.values() and owner != client and not same_role_move:
             alternatives = sorted(
                 candidate["name"]
                 for candidate in snapshot.rows.values()

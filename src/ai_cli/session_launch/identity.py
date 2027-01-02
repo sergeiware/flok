@@ -984,7 +984,16 @@ def _reserve_label_title(
     token = label.rsplit("-", 1)[-1]
     if snapshot is None:
         snapshot = _read_launch_registry(registry, reporter)
-    row = _names.check_reserved_client(snapshot, token, slot.client, slot.machine, slot.repo_alias, claim=True)
+    existing_row = snapshot.rows.get(token)
+    reattaching_same_label = (
+        isinstance(existing_row, dict)
+        and existing_row.get("kind") == "label"
+        and existing_row.get("title") == title
+        and _session_naming.machine_identity(slot.machine).holds(existing_row)
+    )
+    row = _names.check_reserved_client(
+        snapshot, token, slot.client, slot.machine, slot.repo_alias, claim=not reattaching_same_label
+    )
     if row is not None:
         if (
             row.get("kind") == "label"
