@@ -110,7 +110,7 @@ def reserve(fleet, name, client, *, machine=HOST, alias=REPO):
     ("engine", "client", "owner"), [("c", "claude-code", "agy"), ("cx", "codex", "agy"), ("g", "agy", "codex")]
 )
 @pytest.mark.parametrize("remote", [False, True], ids=["local", "remote"])
-def test_given_another_clients_name_when_launched_then_it_refuses_before_creating_state(
+def test_given_another_clients_name_when_claimed_as_new_then_it_refuses_before_creating_state(
     launches, engine, client, owner, remote
 ):
     reserve(launches.fleet, NAME, owner)
@@ -119,13 +119,53 @@ def test_given_another_clients_name_when_launched_then_it_refuses_before_creatin
         reserve(launches.fleet, "stub", client)
     before = launches.fleet.tip()
 
-    code, out, err = run_cli(["ai", engine, NAME, "-p", REPO, "-b", "-D", *(["-R"] if remote else [])], launches.config)
+    code, out, err = run_cli(
+        ["ai", engine, "-N", NAME, "-p", REPO, "-b", "-D", *(["-R"] if remote else [])], launches.config
+    )
 
     assert code != 0, out + err
     assert f"{NAME} is reserved for {owner}" in err
     assert (f"Names reserved for {client}: mock, stub" if engine != "g" else "No names are reserved for agy") in err
     launches.started.assert_not_called()
     launches.handoff.assert_not_called()
+    assert launches.fleet.tip() == before
+
+
+@pytest.mark.parametrize(("engine", "owner"), list(permutations(CLIENTS, 2)))
+@pytest.mark.parametrize("remote", [False, True], ids=["local", "remote"])
+def test_given_an_existing_role_here_when_moved_to_another_family_then_it_keeps_its_name(
+    launches, engine, owner, remote
+):
+    reserve(launches.fleet, NAME, CLIENTS[owner])
+    before = launches.fleet.tip()
+
+    code, out, err = run_cli(["ai", engine, NAME, "-p", REPO, "-b", "-D", *(["-R"] if remote else [])], launches.config)
+
+    assert code == 0, out + err
+    if remote:
+        assert f"{engine}-r-{STEM}-{NAME}" in launches.handoff.call_args.args[0][-1]
+    else:
+        assert launches.started.call_args.args[0] == f"{STEM}-{NAME}"
+    assert launches.fleet.tip() == before
+
+
+@pytest.mark.parametrize(("engine", "owner"), list(permutations(CLIENTS, 2)))
+def test_given_an_existing_role_when_allocate_session_name_moves_family_then_it_accepts_and_new_claim_refuses(
+    launches, engine, owner
+):
+    reserve(launches.fleet, NAME, CLIENTS[owner])
+    before = launches.fleet.tip()
+
+    code, out, err = run_cli(["ai", "internal", "allocate-session-name", engine, REPO, NAME], launches.config)
+    assert code == 0, out + err
+    assert f'"ai_name": "{STEM}-{NAME}"' in out
+    assert launches.fleet.tip() == before
+
+    code2, out2, err2 = run_cli(
+        ["ai", "internal", "allocate-session-name", engine, REPO, "", "--name", NAME], launches.config
+    )
+    assert code2 != 0, out2 + err2
+    assert f"reserved for {CLIENTS[owner]}" in err2 or "held" in err2
     assert launches.fleet.tip() == before
 
 
@@ -180,32 +220,33 @@ def assert_refusal(launches, argv, *messages):
 
 
 @pytest.mark.parametrize(("engine", "owner"), list(permutations(CLIENTS, 2)))
-@pytest.mark.parametrize(("machine", "alias"), [(HOST, REPO), (OTHER_HOST, REPO), (HOST, "otherrepo")])
-def test_given_a_fleet_owner_when_another_client_reattaches_then_it_refuses(launches, engine, owner, machine, alias):
+@pytest.mark.parametrize(("machine", "alias"), [(OTHER_HOST, REPO), (HOST, "otherrepo")])
+def test_given_a_fleet_owner_elsewhere_when_another_client_reattaches_then_it_refuses(
+    launches, engine, owner, machine, alias
+):
     reserve(launches.fleet, NAME, CLIENTS[owner], machine=machine, alias=alias)
     assert_refusal(
         launches, ["ai", engine, NAME, "-p", REPO, "-b", "-D"], f"reserved for {CLIENTS[owner]}", CLIENTS[engine]
     )
 
 
-@pytest.mark.parametrize(
-    "args", [["-N", NAME], [NAME, "-r"], [f"cx-r-{STEM}-{NAME}", "--is-remote"], [NAME, "-r", "-R"]]
-)
-def test_given_another_clients_session_when_named_then_it_refuses(launches, args):
+def test_given_another_clients_session_when_claimed_with_name_flag_then_it_refuses(launches):
     reserve(launches.fleet, NAME, "agy")
     (launches.repo / ".worktrees" / f"{STEM}-{NAME}").mkdir(parents=True)
-    assert_refusal(launches, ["ai", "cx", *args, "-p", REPO, "-b", "-D"], "reserved for agy", "codex")
+    assert_refusal(launches, ["ai", "cx", "-N", NAME, "-p", REPO, "-b", "-D"], "reserved for agy", "codex")
 
 
 @pytest.mark.parametrize("full_title", [False, True])
-def test_given_another_clients_label_when_reattached_then_it_refuses(launches, full_title):
+def test_given_another_clients_label_here_when_reattached_then_it_keeps_its_title(launches, full_title):
     label = "review-queue"
     slot = name_registry.Slot(
         repo=REPO, repo_alias=REPO, host_alias=HOST_ALIAS, label=label, machine=HOST, client="agy"
     )
     name_registry.reserve_label(launches.fleet.registry, slot, label)
     args = [f"{STEM}-{label}"] if full_title else [label, "--no-name"]
-    assert_refusal(launches, ["ai", "cx", *args, "-p", REPO, "-b", "-D"], "reserved for agy", "codex")
+    code, out, err = run_cli(["ai", "cx", *args, "-p", REPO, "-b", "-D"], launches.config)
+    assert code == 0, out + err
+    assert launches.started.call_args.args[0] == f"{STEM}-{label}"
 
 
 def test_given_a_cached_owner_elsewhere_when_offline_then_reattach_refuses(launches):
@@ -308,8 +349,8 @@ def test_given_its_own_registered_name_when_resumed_remotely_then_it_uses_the_sa
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="boot relaunch is supported on macOS and Linux")
-def test_given_another_clients_name_when_replayed_then_it_refuses(launches, monkeypatch):
-    reserve(launches.fleet, NAME, "agy")
+def test_given_another_hosts_name_when_replayed_then_it_refuses(launches, monkeypatch):
+    reserve(launches.fleet, NAME, "agy", machine=OTHER_HOST)
     session = f"cx-{STEM}-{NAME}"
     launches.config["machine"] = {"host_id": HOST}
     session_run_state.register(
